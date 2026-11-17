@@ -2,9 +2,12 @@ import React, { useState } from 'react';
 import { apiFetch } from '../services/api.js';
 
 export const GEMINI_AVAILABLE_MODELS = [
-  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recomendado - Mais recente, rápido e inteligente)' },
-  { id: 'gemini-3.8-flash-cyber', label: 'Gemini 3.8 Flash Cyber (Foco em segurança e código)' },
-  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio complexo)' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recomendado - Mais recente e inteligente)' },
+  { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash (Alta estabilidade e sem picos de demanda)' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra-rápido, baixíssima latência)' },
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Geração 4, alta performance)' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio profundo)' },
+  { id: 'gemini-3.8-flash-cyber', label: 'Gemini 3.8 Flash Cyber (Foco em código e segurança)' },
 ];
 
 export default function GeminiTokenDialog({
@@ -17,7 +20,7 @@ export default function GeminiTokenDialog({
 }) {
   const [tokenInput, setTokenInput] = useState('');
   const [selectedModel, setSelectedModel] = useState(
-    model && !model.startsWith('gemini-2.') && !model.startsWith('gemini-1.')
+    model && model !== 'gemini-2.5-flash'
       ? model
       : 'gemini-3.8-flash'
   );

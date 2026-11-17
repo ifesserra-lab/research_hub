@@ -443,6 +443,34 @@ Diretrizes fundamentais:
                 "Limite de requisições excedido na sua conta Google Gemini (HTTP 429). Tente novamente mais tarde.".into(),
             ));
         }
+
+        if status.as_u16() == 503 {
+            // Se o modelo 3.8 está enfrentando pico temporário de alta demanda, tenta fallback automático para gemini-3.7-flash
+            if model == "gemini-3.8-flash" {
+                let fallback_endpoint = format!(
+                    "{}/v1beta/models/gemini-3.7-flash:generateContent?key={}",
+                    base_url.trim_end_matches('/'),
+                    token
+                );
+                if let Ok(fallback_resp) = client
+                    .post(&fallback_endpoint)
+                    .header("x-goog-api-key", token)
+                    .header("Content-Type", "application/json")
+                    .json(&req_body)
+                    .send()
+                    .await
+                {
+                    if fallback_resp.status().is_success() {
+                        return parse_gemini_response(fallback_resp).await;
+                    }
+                }
+            }
+
+            return Err(AppError::AiChatbot(format!(
+                "O modelo '{model}' está enfrentando alta demanda temporária nos servidores do Google (HTTP 503). Você pode trocar para o 'Gemini 3.7 Flash' ou 'Gemini 3.5 Flash Lite' no botão '🔑 Token Gemini' para atendimento imediato."
+            )));
+        }
+
         let body: serde_json::Value = resp.json().await.unwrap_or_default();
         let msg = body
             .get("error")
@@ -456,6 +484,12 @@ Diretrizes fundamentais:
         )));
     }
 
+    parse_gemini_response(resp).await
+}
+
+async fn parse_gemini_response(
+    resp: reqwest::Response,
+) -> Result<(String, Vec<GeminiChartProposal>), AppError> {
     let gemini_resp: serde_json::Value = resp.json().await.unwrap_or_default();
     let raw_text = gemini_resp
         .get("candidates")

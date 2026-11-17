@@ -175,11 +175,11 @@ pub struct SyncConfigFile {
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash";
 
-/// Normaliza e resolve o modelo do Gemini para garantir o uso da família Gemini 3.8,
-/// migrando silenciosamente modelos descontinuados (ex: gemini-2.5-flash, gemini-1.5-flash).
+/// Normaliza e resolve o modelo do Gemini para garantir o uso de modelos ativos,
+/// migrando silenciosamente apenas o modelo descontinuado gemini-2.5-flash (404).
 pub fn resolve_gemini_model(model: Option<&str>) -> &str {
     match model {
-        Some(m) if !m.trim().is_empty() && !m.starts_with("gemini-2.") && !m.starts_with("gemini-1.") => {
+        Some(m) if !m.trim().is_empty() && m.trim() != "gemini-2.5-flash" => {
             m.trim()
         }
         _ => DEFAULT_GEMINI_MODEL,
