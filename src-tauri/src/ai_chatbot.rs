@@ -327,7 +327,31 @@ fn html_escape(s: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-/// Executa a chamada HTTPS à API do Google Gemini com timeout de 45 segundos.
+fn sanitize_key_from_err(s: &str) -> String {
+    if let Some(pos) = s.find("key=") {
+        let after = &s[pos + 4..];
+        let end_pos = after.find('&').or_else(|| after.find(')')).unwrap_or(after.len());
+        let mut res = s[..pos + 4].to_string();
+        res.push_str("••••");
+        res.push_str(&after[end_pos..]);
+        res
+    } else {
+        s.to_string()
+    }
+}
+
+fn sanitize_reqwest_err(e: &reqwest::Error) -> String {
+    let err_str = sanitize_key_from_err(&e.to_string());
+    if e.is_timeout() {
+        "Tempo limite de conexão excedido ao aguardar resposta do Google Gemini (mais de 90 segundos). Verifique sua conexão e tente novamente.".to_string()
+    } else if e.is_connect() {
+        format!("Não foi possível estabelecer conexão de rede com o Google Gemini. Verifique sua conexão com a internet, proxy ou firewall institucional. ({err_str})")
+    } else {
+        format!("Falha ao conectar com o Gemini: {err_str}")
+    }
+}
+
+/// Executa a chamada HTTPS à API do Google Gemini com timeout estendido e modo de pensamento rápido.
 pub async fn call_gemini_api(
     base_url: &str,
     token: &str,
@@ -336,6 +360,7 @@ pub async fn call_gemini_api(
     msg_text: &str,
 ) -> Result<(String, Vec<GeminiChartProposal>), AppError> {
     let model = crate::sync_domain::resolve_gemini_model(Some(model));
+    let token = token.trim();
     let system_prompt = format!(
         "Você é o assistente inteligente de IA analítica do ResearchHub (Portal do Professor IFES Serra).
 Você está respondendo perguntas sobre a aba ativa '{}' ({}).
@@ -367,7 +392,8 @@ Diretrizes fundamentais:
     );
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(45))
+        .timeout(std::time::Duration::from_secs(90))
+        .connect_timeout(std::time::Duration::from_secs(20))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
@@ -394,13 +420,21 @@ Diretrizes fundamentais:
         },
         "generationConfig": {
             "temperature": 0.2,
-            "responseMimeType": "application/json"
+            "responseMimeType": "application/json",
+            "thinkingConfig": {
+                "thinkingLevel": "low"
+            }
         }
     });
 
-    let resp = client.post(&endpoint).json(&req_body).send().await.map_err(|e| {
-        AppError::Network(format!("Falha ao conectar com o Gemini: {e}"))
-    })?;
+    let resp = client
+        .post(&endpoint)
+        .header("x-goog-api-key", token)
+        .header("Content-Type", "application/json")
+        .json(&req_body)
+        .send()
+        .await
+        .map_err(|e| AppError::Network(sanitize_reqwest_err(&e)))?;
 
     let status = resp.status();
     if !status.is_success() {
@@ -430,12 +464,30 @@ Diretrizes fundamentais:
         .and_then(|cand| cand.get("content"))
         .and_then(|cont| cont.get("parts"))
         .and_then(|parts| parts.as_array())
-        .and_then(|arr| arr.first())
-        .and_then(|part| part.get("text"))
-        .and_then(|t| t.as_str())
+        .and_then(|parts| {
+            parts
+                .iter()
+                .filter(|p| !p.get("thought").and_then(|t| t.as_bool()).unwrap_or(false))
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .last()
+                .or_else(|| {
+                    parts
+                        .first()
+                        .and_then(|p| p.get("text"))
+                        .and_then(|t| t.as_str())
+                })
+        })
         .unwrap_or("");
 
-    let structured: GeminiStructuredAnswer = serde_json::from_str(raw_text).unwrap_or_else(|_| {
+    let clean_json = if let Some(stripped) = raw_text.trim().strip_prefix("```json") {
+        stripped.trim().strip_suffix("```").unwrap_or(stripped).trim()
+    } else if let Some(stripped) = raw_text.trim().strip_prefix("```") {
+        stripped.trim().strip_suffix("```").unwrap_or(stripped).trim()
+    } else {
+        raw_text.trim()
+    };
+
+    let structured: GeminiStructuredAnswer = serde_json::from_str(clean_json).unwrap_or_else(|_| {
         GeminiStructuredAnswer {
             answer_markdown: raw_text.to_string(),
             charts: Vec::new(),
@@ -570,7 +622,8 @@ impl GeminiClient {
         model: Option<String>,
     ) -> Self {
         let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(45))
+            .timeout(std::time::Duration::from_secs(90))
+            .connect_timeout(std::time::Duration::from_secs(20))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
         Self {
@@ -583,14 +636,19 @@ impl GeminiClient {
 
     /// Testa a validade da chave do Gemini consultando o endpoint `v1beta/models`.
     pub async fn test_token(&self) -> Result<crate::sync_domain::GeminiTokenTestResult, AppError> {
+        let token = self.token.trim();
         let url = format!(
             "{}/v1beta/models?key={}",
             self.base_url.trim_end_matches('/'),
-            self.token
+            token
         );
-        let resp = self.client.get(&url).send().await.map_err(|e| {
-            AppError::Network(format!("Falha de conexão com a API do Gemini: {e}"))
-        })?;
+        let resp = self
+            .client
+            .get(&url)
+            .header("x-goog-api-key", token)
+            .send()
+            .await
+            .map_err(|e| AppError::Network(sanitize_reqwest_err(&e)))?;
 
         let status = resp.status();
         if status.is_success() {

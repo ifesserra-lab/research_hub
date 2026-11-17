@@ -1045,9 +1045,14 @@ pub async fn gemini_test_token(
     state.require_session()?;
     let data_dir = app_data_dir(&app)?;
     let file = crate::sync_domain::load_config(&data_dir)?;
-    let token = file.gemini_token.ok_or_else(|| {
-        AppError::SyncConfig("Nenhuma chave de API do Gemini configurada.".into())
-    })?;
+    let token = file
+        .gemini_token
+        .as_deref()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            AppError::SyncConfig("Nenhuma chave de API do Gemini configurada.".into())
+        })?;
     let client = crate::ai_chatbot::GeminiClient::new(
         crate::ai_chatbot::GEMINI_API_BASE,
         token,
@@ -1095,12 +1100,17 @@ pub async fn ai_send_message(
 
     let data_dir = app_data_dir(&app)?;
     let cfg = crate::sync_domain::load_config(&data_dir)?;
-    let token = cfg.gemini_token.ok_or_else(|| {
-        AppError::AiChatbot(
-            "Chave de API do Gemini não configurada. Configure sua chave para usar o Assistente IA."
-                .into(),
-        )
-    })?;
+    let token = cfg
+        .gemini_token
+        .as_deref()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty())
+        .ok_or_else(|| {
+            AppError::AiChatbot(
+                "Chave de API do Gemini não configurada. Configure sua chave para usar o Assistente IA."
+                    .into(),
+            )
+        })?;
 
     // 1. Fase SQLite inicial (insere pergunta e extrai contexto)
     let ctx = {
