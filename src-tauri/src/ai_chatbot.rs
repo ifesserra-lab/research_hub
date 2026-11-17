@@ -97,14 +97,38 @@ pub struct GeminiChartItemProposal {
     pub percentage: Option<f64>,
 }
 
+pub fn parse_localized_number_rust(raw: &str) -> f64 {
+    let mut s = raw.trim().to_string();
+    s.retain(|c| c.is_ascii_digit() || c == '.' || c == ',' || c == '-');
+    if s.is_empty() {
+        return 0.0;
+    }
+    if s.contains('.') && s.contains(',') {
+        s = s.replace('.', "").replace(',', ".");
+    } else if s.contains(',') {
+        s = s.replace(',', ".");
+    } else {
+        let parts: Vec<&str> = s.split('.').collect();
+        if parts.len() > 1 && parts.iter().skip(1).all(|p| p.len() == 3 && p.chars().all(|c| c.is_ascii_digit())) {
+            s = s.replace('.', "");
+        }
+    }
+    s.parse::<f64>().unwrap_or(0.0)
+}
+
 impl GeminiChartItemProposal {
     pub fn to_chart_item(&self) -> ChartItem {
         let count = match &self.count {
-            serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
-            serde_json::Value::String(s) => {
-                let clean = s.replace('.', "").replace(',', "").trim().to_string();
-                clean.parse::<usize>().unwrap_or(0)
+            serde_json::Value::Number(n) => {
+                if let Some(u) = n.as_u64() {
+                    u as usize
+                } else if let Some(f) = n.as_f64() {
+                    f.round().max(0.0) as usize
+                } else {
+                    0
+                }
             }
+            serde_json::Value::String(s) => parse_localized_number_rust(s).round().max(0.0) as usize,
             _ => 0,
         };
         ChartItem {
@@ -883,16 +907,178 @@ pub fn normalize_chart_entity(scope: &str, entity: &str) -> String {
     }
 }
 
+/// Extrai tabelas quantitativas de uma resposta em Markdown para garantir
+/// a formulação correta dos gráficos (Gráfico 1, 2 e 3) mesmo se o JSON vier truncado.
+pub fn extract_tables_from_markdown_rust(md: &str) -> Vec<GeminiChartProposal> {
+    let mut proposals = Vec::new();
+    let mut current_headers: Vec<String> = Vec::new();
+    let mut current_rows: Vec<Vec<String>> = Vec::new();
+    let mut last_title = String::new();
+
+    for line in md.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('#') {
+            last_title = trimmed.trim_start_matches('#').trim().to_string();
+        } else if trimmed.starts_with('|') && trimmed.ends_with('|') {
+            let cells: Vec<String> = trimmed
+                .trim_matches('|')
+                .split('|')
+                .map(|c| c.trim().to_string())
+                .collect();
+            // Pula separadores de tabela |---|---|
+            if cells.iter().all(|c| c.chars().all(|ch| ch == '-' || ch == ':' || ch.is_whitespace())) {
+                continue;
+            }
+            if current_headers.is_empty() {
+                current_headers = cells;
+            } else {
+                current_rows.push(cells);
+            }
+        } else {
+            if !current_headers.is_empty() && !current_rows.is_empty() {
+                if let Some(prop) = build_proposal_from_table(&last_title, &current_headers, &current_rows) {
+                    proposals.push(prop);
+                }
+                current_headers.clear();
+                current_rows.clear();
+            }
+            if !trimmed.is_empty() && !trimmed.starts_with('|') {
+                last_title = trimmed.replace('*', "").trim().to_string();
+            }
+        }
+    }
+
+    if !current_headers.is_empty() && !current_rows.is_empty() {
+        if let Some(prop) = build_proposal_from_table(&last_title, &current_headers, &current_rows) {
+            proposals.push(prop);
+        }
+    }
+
+    proposals
+}
+
+fn build_proposal_from_table(
+    title: &str,
+    headers: &[String],
+    rows: &[Vec<String>],
+) -> Option<GeminiChartProposal> {
+    if headers.is_empty() || rows.is_empty() {
+        return None;
+    }
+
+    // 1. Identifica coluna de rótulo (pula coluna ordinal se houver)
+    let mut label_col = 0;
+    let h0 = headers[0].to_lowercase();
+    if headers.len() > 1 && (h0.contains("posiç") || h0.contains("posic") || h0 == "#" || h0 == "nº" || h0 == "ordem" || h0 == "id") {
+        label_col = 1;
+    }
+
+    // 2. Identifica coluna de contagem/valor
+    let mut count_col = label_col + 1;
+    for (idx, h) in headers.iter().enumerate().skip(label_col + 1) {
+        let hl = h.to_lowercase();
+        if hl.contains("total") || hl.contains("quant") || hl.contains("qtd") || hl.contains("número") || hl.contains("numero") || hl.contains("projetos") || hl.contains("artigos") || hl.contains("pesquisadores") || hl.contains("valor") {
+            if !hl.contains('%') && !hl.contains("percent") && !hl.contains("propor") {
+                count_col = idx;
+                break;
+            }
+        }
+    }
+
+    // 3. Identifica coluna de percentual
+    let mut pct_col = None;
+    for (idx, h) in headers.iter().enumerate() {
+        let hl = h.to_lowercase();
+        if hl.contains('%') || hl.contains("percent") || hl.contains("propor") || hl.contains("particip") {
+            pct_col = Some(idx);
+            break;
+        }
+    }
+
+    let mut items = Vec::new();
+    for r in rows {
+        if r.len() <= label_col {
+            continue;
+        }
+        let raw_label = r[label_col].trim().trim_matches('*').trim();
+        let label_lower = raw_label.to_lowercase();
+        if raw_label.is_empty() || label_lower.contains("total") {
+            continue;
+        }
+
+        let raw_val = if r.len() > count_col { &r[count_col] } else { "" };
+        let count_num = parse_localized_number_rust(raw_val);
+        let pct_num = if let Some(p_idx) = pct_col {
+            if r.len() > p_idx {
+                parse_localized_number_rust(&r[p_idx])
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
+
+        items.push(GeminiChartItemProposal {
+            label: raw_label.to_string(),
+            count: serde_json::json!(count_num.round() as usize),
+            secondary_value: None,
+            formatted_value: Some(raw_val.to_string()),
+            percentage: if pct_num > 0.0 { Some(pct_num) } else { None },
+        });
+    }
+
+    let has_positive = items.iter().any(|it| {
+        if let serde_json::Value::Number(n) = &it.count {
+            n.as_u64().unwrap_or(0) > 0
+        } else {
+            false
+        }
+    });
+
+    if !has_positive {
+        return None;
+    }
+
+    let chart_title = if !title.is_empty() && title.len() < 80 {
+        title.to_string()
+    } else {
+        format!("Distribuição por {}", headers[label_col])
+    };
+
+    Some(GeminiChartProposal {
+        title: chart_title,
+        subtitle: Some("Extraído dos Dados Analíticos".to_string()),
+        kind: "bar".to_string(),
+        entity: "initiatives".to_string(),
+        group_by: headers[label_col].to_lowercase(),
+        metric: "count".to_string(),
+        metric_field: None,
+        items,
+    })
+}
+
 /// Avalia as especificações de gráficos retornadas pelo Gemini contra o banco local
-/// e gera o Data URL do infográfico visual correspondente.
+/// e gera o Data URL do infográfico visual correspondente para cada gráfico individual.
 pub fn evaluate_charts_and_infographic(
     conn: &Connection,
     scope: &str,
-    charts: Vec<GeminiChartProposal>,
+    answer_markdown: &str,
+    mut charts: Vec<GeminiChartProposal>,
 ) -> (Vec<GeneratedChartPayload>, Option<String>) {
+    // 1. Extrai tabelas quantitativas do markdown caso o modelo tenha omitido gráficos ou Gráfico 2 / Gráfico 3
+    let table_proposals = extract_tables_from_markdown_rust(answer_markdown);
+
+    if charts.is_empty() {
+        charts = table_proposals.clone();
+    } else if charts.len() < table_proposals.len() {
+        for prop in table_proposals.iter().skip(charts.len()).cloned() {
+            charts.push(prop);
+        }
+    }
+
     let mut evaluated_charts: Vec<GeneratedChartPayload> = Vec::new();
 
-    for chart in charts {
+    for (c_idx, mut chart) in charts.into_iter().enumerate() {
         let norm_entity = normalize_chart_entity(scope, &chart.entity);
         let fake_cfg = crate::analytics::CustomDashboardChart {
             id: 0,
@@ -908,7 +1094,17 @@ pub fn evaluate_charts_and_infographic(
             created_at: String::new(),
         };
 
-        // 1. Prioriza os itens formulados pelo modelo no JSON (já que foram calculados sob medida para a pergunta)
+        // Fallback para a tabela correspondente se chart.items estiver vazio ou só contiver 'Não informado'
+        let is_uninformed_only = chart.items.is_empty()
+            || (chart.items.len() == 1 && chart.items[0].label == "Não informado");
+        if is_uninformed_only && c_idx < table_proposals.len() && !table_proposals[c_idx].items.is_empty() {
+            chart.items = table_proposals[c_idx].items.clone();
+            if chart.title.trim().is_empty() || chart.title.contains("Não informado") {
+                chart.title = table_proposals[c_idx].title.clone();
+            }
+        }
+
+        // 2. Prioriza os itens formulados pelo modelo ou tabela
         let mut calculated_items = if !chart.items.is_empty() {
             let model_items: Vec<ChartItem> = chart
                 .items
@@ -916,11 +1112,20 @@ pub fn evaluate_charts_and_infographic(
                 .map(|it| it.to_chart_item())
                 .filter(|it| !it.label.trim().is_empty())
                 .collect();
-            let total_count: usize = model_items.iter().map(|i| i.count).sum();
-            model_items
+
+            // Filtra 'Não informado' se houver outras categorias válidas
+            let has_real = model_items.iter().any(|i| i.label != "Não informado");
+            let filtered: Vec<ChartItem> = if has_real {
+                model_items.into_iter().filter(|i| i.label != "Não informado").collect()
+            } else {
+                model_items
+            };
+
+            let total_count: usize = filtered.iter().map(|i| i.count).sum();
+            filtered
                 .into_iter()
                 .map(|mut it| {
-                    if it.percentage == 0.0 && total_count > 0 {
+                    if (it.percentage == 0.0 || it.percentage > 100.0) && total_count > 0 {
                         it.percentage = (it.count as f64 / total_count as f64) * 100.0;
                     }
                     if it.formatted_value.is_none() {
@@ -933,7 +1138,7 @@ pub fn evaluate_charts_and_infographic(
             Vec::new()
         };
 
-        // 2. Se o modelo não enviou itens, consulta o SQLite local
+        // 3. Se ainda não há itens, consulta o SQLite local
         if calculated_items.is_empty() {
             if let Ok(sec) = crate::analytics::compute_custom_chart_section(
                 conn,
@@ -965,7 +1170,7 @@ pub fn evaluate_charts_and_infographic(
             }
         }
 
-        // 3. Gera infográfico SVG individual em alta resolução para CADA gráfico (Gráfico 1, 2, 3...)
+        // 4. Gera infográfico SVG individual em alta resolução para CADA gráfico (Gráfico 1, 2, 3...)
         let chart_image = if !calculated_items.is_empty() {
             Some(generate_svg_infographic(
                 &chart.title,
@@ -990,10 +1195,7 @@ pub fn evaluate_charts_and_infographic(
         });
     }
 
-    // 4. Infográfico consolidado da mensagem:
-    // - Se 0 gráficos: infográfico geral da aba ativa
-    // - Se 1 gráfico: o infográfico próprio do gráfico 1
-    // - Se 2 ou mais gráficos: painel executivo com TODOS os gráficos gerados!
+    // 5. Infográfico consolidado da mensagem
     let image_data_url = match evaluated_charts.len() {
         0 => generate_tab_fallback_infographic(conn, scope),
         1 => evaluated_charts[0].image_data_url.clone(),
@@ -1110,7 +1312,7 @@ pub async fn send_ai_chat_message(
 
     // 5. Avalia gráficos contra dados locais e gera infográfico
     let (evaluated_charts, image_data_url) =
-        evaluate_charts_and_infographic(conn, scope, raw_charts);
+        evaluate_charts_and_infographic(conn, scope, &answer_markdown, raw_charts);
 
     // 6. Salva a resposta do assistente no SQLite
     insert_message(
@@ -1698,7 +1900,7 @@ mod tests {
             },
         ];
 
-        let (charts, msg_img) = evaluate_charts_and_infographic(&conn, "horizon-v2", proposals);
+        let (charts, msg_img) = evaluate_charts_and_infographic(&conn, "horizon-v2", "", proposals);
 
         assert_eq!(charts.len(), 2);
 
@@ -1720,5 +1922,45 @@ mod tests {
         assert!(msg_img.is_some());
         let img_str = msg_img.unwrap();
         assert!(img_str.starts_with("data:image/svg+xml;base64,"));
+    }
+
+    #[test]
+    fn evaluate_charts_extrai_grafico_2_e_3_de_tabelas_markdown_se_json_incompleto() {
+        let conn = crate::db::open_in_memory().unwrap();
+
+        let md_with_tables = r#"### Resumo da Distribuição
+
+Tabela 1:
+| Campus | Total de Projetos | Percentual |
+| :--- | :--- | :--- |
+| Serra | 1.850 | 50,0% |
+| Vitória | 1.620 | 45,0% |
+
+Tabela 2:
+| Tipo de Produção | Quantidade |
+| :--- | :--- |
+| Artigos em Periódicos | 42 |
+| Trabalhos em Eventos | 28 |
+"#;
+
+        // Suponha que o modelo retornou apenas 1 gráfico no JSON (ou nenhum)
+        let (charts, msg_img) = evaluate_charts_and_infographic(&conn, "horizon-v2", md_with_tables, Vec::new());
+
+        assert_eq!(charts.len(), 2);
+
+        // Gráfico 1 extraído da Tabela 1
+        assert_eq!(charts[0].items[0].label, "Serra");
+        assert_eq!(charts[0].items[0].count, 1850);
+        assert!(charts[0].image_data_url.is_some());
+
+        // Gráfico 2 extraído da Tabela 2
+        assert_eq!(charts[1].items[0].label, "Artigos em Periódicos");
+        assert_eq!(charts[1].items[0].count, 42);
+        assert_eq!(charts[1].items[1].label, "Trabalhos em Eventos");
+        assert_eq!(charts[1].items[1].count, 28);
+        assert!(charts[1].image_data_url.is_some());
+
+        // Painel multi-gráfico consolidado
+        assert!(msg_img.is_some());
     }
 }

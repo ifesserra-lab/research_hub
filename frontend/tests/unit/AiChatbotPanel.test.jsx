@@ -288,4 +288,51 @@ describe('AiChatbotPanel (US2 & US3)', () => {
     // Deve haver o botão do infográfico geral consolidado e 1 botão para cada um dos 3 gráficos
     expect(downloadButtons.length).toBeGreaterThanOrEqual(4);
   });
+
+  it('recupera e corrige o Gráfico 2 a partir da Tabela 2 do Markdown quando o Gráfico 2 veio com "Não informado" ou ausente', () => {
+    const md = `
+### Análise Geral
+Tabela 1:
+| Campus | Total de Projetos | Percentual |
+| :--- | :--- | :--- |
+| Serra | 1.850 | 55,0% |
+| Vitória | 1.510 | 45,0% |
+
+Tabela 2:
+| Tipo de Produção | Quantidade | Percentual |
+| :--- | :--- | :--- |
+| Artigos em Periódicos | 420 | 70,0% |
+| Trabalhos em Eventos | 180 | 30,0% |
+`;
+
+    // Gráfico 1 veio com dados reais, mas Gráfico 2 veio com "Não informado"
+    const inputMsg = {
+      content: md,
+      charts: [
+        {
+          title: 'Gráfico 1 - Projetos',
+          items: [{ label: 'Serra', count: 1850, percentage: 55.0 }],
+        },
+        {
+          title: 'Gráfico 2 - Produção Científica',
+          items: [{ label: 'Não informado', count: 18429, percentage: 100.0 }],
+        },
+      ],
+    };
+
+    const charts = extractChartsIfMissing(inputMsg);
+
+    expect(charts.length).toBe(2);
+    // Gráfico 1 preservado
+    expect(charts[0].items[0].label).toBe('Serra');
+    expect(charts[0].items[0].count).toBe(1850);
+
+    // Gráfico 2 corrigido com os dados reais da Tabela 2 (e NÃO mais "Não informado")
+    expect(charts[1].items.length).toBe(2);
+    expect(charts[1].items[0].label).toBe('Artigos em Periódicos');
+    expect(charts[1].items[0].count).toBe(420);
+    expect(charts[1].items[1].label).toBe('Trabalhos em Eventos');
+    expect(charts[1].items[1].count).toBe(180);
+    expect(charts[1].items.some((i) => i.label === 'Não informado')).toBe(false);
+  });
 });

@@ -100,15 +100,39 @@ export function parseMarkdownBlocks(text) {
   return blocks;
 }
 
+export function parseLocalizedNumber(raw) {
+  if (typeof raw === 'number') return raw;
+  if (!raw) return 0;
+  let str = String(raw).trim().replace(/[^\d.,-]/g, '');
+  if (!str) return 0;
+  if (str.includes('.') && str.includes(',')) {
+    str = str.replace(/\./g, '').replace(',', '.');
+  } else if (str.includes(',')) {
+    str = str.replace(',', '.');
+  } else {
+    const parts = str.split('.');
+    if (parts.length > 1 && parts.slice(1).every((p) => p.length === 3 && /^\d+$/.test(p))) {
+      str = str.replace(/\./g, '');
+    }
+  }
+  const val = parseFloat(str);
+  return isNaN(val) ? 0 : val;
+}
+
 export function extractChartsIfMissing(msg) {
-  let charts = msg.charts || [];
+  let charts = Array.isArray(msg?.charts) ? [...msg.charts] : [];
 
-  const isOnlyUninformed = charts.length > 0 && charts.every(
-    (c) => !c.items || c.items.length === 0 || (c.items.length === 1 && c.items[0].label === 'Não informado')
-  );
-
-  if (charts.length === 0 || isOnlyUninformed) {
-    if (msg.content && msg.content.includes('"charts"')) {
+  // 1. Se não há gráficos ou só há 'Não informado', tenta desserializar caso o content seja JSON puro
+  if (
+    charts.length === 0 ||
+    charts.every(
+      (c) =>
+        !c.items ||
+        c.items.length === 0 ||
+        (c.items.length === 1 && c.items[0].label === 'Não informado')
+    )
+  ) {
+    if (msg?.content && msg.content.includes('"charts"')) {
       try {
         const start = msg.content.indexOf('{');
         const end = msg.content.lastIndexOf('}');
@@ -117,12 +141,13 @@ export function extractChartsIfMissing(msg) {
           if (Array.isArray(parsed?.charts) && parsed.charts.length > 0) {
             const rawCharts = parsed.charts.map((c) => {
               const rawItems = (c.items || []).map((i) => {
-                const count = typeof i.count === 'number'
-                  ? i.count
-                  : parseInt(String(i.count || i.value || '0').replace(/\D/g, ''), 10) || 0;
+                const count =
+                  typeof i.count === 'number'
+                    ? i.count
+                    : parseLocalizedNumber(i.count || i.value || '0');
                 return {
-                  label: i.label || i.name || 'Item',
-                  count,
+                  label: (i.label || i.name || 'Item').replace(/[*_]/g, '').trim(),
+                  count: Math.round(count),
                   percentage: i.percentage || 0,
                   formatted_value: i.formatted_value || `${count}`,
                 };
@@ -130,11 +155,20 @@ export function extractChartsIfMissing(msg) {
               const total = rawItems.reduce((acc, it) => acc + (it.count || 0), 0);
               const items = rawItems.map((it) => ({
                 ...it,
-                percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
+                percentage:
+                  it.percentage > 0 && it.percentage <= 100
+                    ? it.percentage
+                    : total > 0
+                    ? (it.count / total) * 100
+                    : 0,
               }));
               return { ...c, items };
             });
-            if (rawCharts.some((c) => c.items.length > 0 && c.items[0].label !== 'Não informado')) {
+            if (
+              rawCharts.some(
+                (c) => c.items.length > 0 && c.items[0].label !== 'Não informado'
+              )
+            ) {
               charts = rawCharts;
             }
           }
@@ -143,57 +177,136 @@ export function extractChartsIfMissing(msg) {
     }
   }
 
-  const isStillEmptyOrUninformed = charts.length === 0 || charts.every(
-    (c) => !c.items || c.items.length === 0 || (c.items.length === 1 && c.items[0].label === 'Não informado')
-  );
+  // 2. Extrai tabelas do markdown da resposta
+  const displayContent = extractDisplayContent(msg?.content || '');
+  const tableBlocks = parseMarkdownBlocks(displayContent).filter((b) => b.type === 'table');
 
-  if (isStillEmptyOrUninformed && msg.content) {
-    const displayContent = extractDisplayContent(msg.content);
-    const tableBlocks = parseMarkdownBlocks(displayContent).filter((b) => b.type === 'table');
-    if (tableBlocks.length > 0) {
-      charts = tableBlocks.map((tbl, tIdx) => {
-        const title = tbl.headers[0] ? `Distribuição por ${tbl.headers[0]}` : `Gráfico Analítico ${tIdx + 1}`;
-        const validRows = tbl.rows.filter((r) => {
-          const first = (r[0] || '').toLowerCase();
-          return !first.includes('total') && r.length >= 2;
-        });
-        const items = validRows.map((r) => {
-          const label = r[0] || 'Item';
-          const numRaw = (r[1] || '').replace(/[^\d.,]/g, '').replace(',', '.');
-          const count = parseFloat(numRaw) || 0;
-          let percentage = 0;
-          if (r[2]) {
-            percentage = parseFloat(r[2].replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
-          }
+  const parsedTables = tableBlocks
+    .map((tbl, tIdx) => {
+      const headers = tbl.headers || [];
+      let labelCol = 0;
+      const h0 = (headers[0] || '').toLowerCase();
+      if (headers.length > 1 && /^(posi[cç][aã]o|#|n[ºo]|ordem|id)$/i.test(h0.trim())) {
+        labelCol = 1;
+      }
+
+      let countCol = labelCol + 1;
+      for (let i = labelCol + 1; i < headers.length; i++) {
+        const h = (headers[i] || '').toLowerCase();
+        if (
+          /total|quant|qtd|n[uú]mero|projetos|artigos|pesquisadores|valor|iniciativas/i.test(
+            h
+          ) &&
+          !/%|percent|propor/i.test(h)
+        ) {
+          countCol = i;
+          break;
+        }
+      }
+
+      let pctCol = -1;
+      for (let i = 0; i < headers.length; i++) {
+        const h = (headers[i] || '').toLowerCase();
+        if (/%|percent|propor|particip/i.test(h)) {
+          pctCol = i;
+          break;
+        }
+      }
+
+      const validRows = tbl.rows.filter((r) => {
+        const first = (r[labelCol] || '').toLowerCase();
+        return !first.includes('total') && r.length > labelCol;
+      });
+
+      const items = validRows
+        .map((r) => {
+          const label = (r[labelCol] || 'Item').replace(/[*_]/g, '').trim();
+          const rawVal = r[countCol] || '';
+          const count = Math.round(parseLocalizedNumber(rawVal));
+          const percentage =
+            pctCol !== -1 ? parseLocalizedNumber(r[pctCol] || '') : 0;
           return {
             label,
-            count: Math.round(count),
-            formatted_value: r[1],
+            count,
+            formatted_value: rawVal || `${count}`,
             percentage,
           };
-        });
-        const total = items.reduce((acc, it) => acc + it.count, 0);
-        const finalItems = items.map((it) => ({
-          ...it,
-          percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
-        }));
-        return {
-          title: charts[tIdx]?.title || title,
-          subtitle: charts[tIdx]?.subtitle || 'Extraído da Análise Integrada',
-          kind: charts[tIdx]?.kind || 'bar',
-          metric: 'count',
-          items: finalItems,
-        };
-      });
+        })
+        .filter((it) => it.label.length > 0);
+
+      const totalCount = items.reduce((acc, it) => acc + it.count, 0);
+      const finalItems = items.map((it) => ({
+        ...it,
+        percentage:
+          it.percentage > 0 && it.percentage <= 100
+            ? it.percentage
+            : totalCount > 0
+            ? (it.count / totalCount) * 100
+            : 0,
+      }));
+
+      const title = headers[labelCol]
+        ? `Distribuição por ${headers[labelCol]}`
+        : `Gráfico Analítico ${tIdx + 1}`;
+      return {
+        title,
+        subtitle: 'Extraído dos Dados Analíticos',
+        kind: 'bar',
+        metric: 'count',
+        items: finalItems,
+      };
+    })
+    .filter((t) => t.items.some((it) => it.count > 0));
+
+  // 3. Mescla e reconcilia: se não havia gráficos, adota as tabelas
+  if (charts.length === 0) {
+    charts = parsedTables;
+  } else {
+    // Se o modelo gerou menos gráficos do que tabelas, anexa os gráficos faltantes (ex: Gráfico 2 e 3)
+    if (charts.length < parsedTables.length) {
+      for (let i = charts.length; i < parsedTables.length; i++) {
+        charts.push(parsedTables[i]);
+      }
     }
+
+    // Para cada gráfico, se os itens forem vazios ou apenas "Não informado", preenche com a tabela correspondente
+    charts = charts.map((c, idx) => {
+      const isUninformed =
+        !c.items ||
+        c.items.length === 0 ||
+        (c.items.length === 1 && c.items[0].label === 'Não informado');
+      if (
+        isUninformed &&
+        idx < parsedTables.length &&
+        parsedTables[idx].items.length > 0
+      ) {
+        return {
+          ...c,
+          title:
+            !c.title || c.title.includes('Não informado')
+              ? parsedTables[idx].title
+              : c.title,
+          items: parsedTables[idx].items,
+        };
+      }
+      return c;
+    });
   }
 
+  // 4. Higieniza itens de cada gráfico: remove "Não informado" se houver itens válidos
   return charts.map((c) => {
-    const rawItems = (c.items || []).filter((it) => it.label !== 'Não informado' || c.items.length === 1);
+    const rawItems = (c.items || []).filter(
+      (it) => it.label !== 'Não informado' || c.items.length === 1
+    );
     const total = rawItems.reduce((acc, it) => acc + (it.count || 0), 0);
     const items = rawItems.map((it) => ({
       ...it,
-      percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
+      percentage:
+        it.percentage > 0 && it.percentage <= 100
+          ? it.percentage
+          : total > 0
+          ? (it.count / total) * 100
+          : 0,
     }));
     return { ...c, items };
   });
@@ -365,8 +478,9 @@ export default function AiChatbotPanel({
     const ctx = canvas.getContext('2d');
     const width = 800;
     const items = chart.items || [];
-    const isPie = chart.kind === 'pie' || chart.kind === 'donut';
-    const height = isPie ? 460 : Math.max(340 + items.length * 40, 480);
+    const isPie = /pie|donut|doughnut|pizza|circular/i.test(chart.kind || '');
+    const isDonut = /donut|doughnut/i.test(chart.kind || '');
+    const height = isPie ? Math.max(380 + items.length * 36, 480) : Math.max(340 + items.length * 40, 480);
     canvas.width = width * 2;
     canvas.height = height * 2;
     ctx.scale(2, 2);
@@ -407,7 +521,7 @@ export default function AiChatbotPanel({
         startAngle += sliceAngle;
       });
 
-      if (chart.kind === 'donut') {
+      if (isDonut) {
         ctx.fillStyle = '#ffffff';
         ctx.beginPath();
         ctx.arc(centerX, centerY, 45, 0, 2 * Math.PI);

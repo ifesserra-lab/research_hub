@@ -1149,6 +1149,7 @@ pub async fn ai_send_message(
             crate::ai_chatbot::evaluate_charts_and_infographic(
                 &conn,
                 &payload.scope,
+                &answer_markdown,
                 raw_charts,
             );
 
