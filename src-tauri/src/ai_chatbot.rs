@@ -196,6 +196,32 @@ pub fn build_workspace_context(
                 tables.len(),
                 total
             ));
+
+            // Agregações reais para enriquecer o contexto analítico
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM hv2_initiatives WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Iniciativas: {}", items.join(", ")));
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM hv2_articles WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Artigos: {}", items.join(", ")));
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM hv2_researchers WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Pesquisadores: {}", items.join(", ")));
+                    }
+                }
+            }
         }
         "horizon" => {
             ctx.project_name = "Horizon Legacy".to_string();
@@ -236,6 +262,31 @@ pub fn build_workspace_context(
                 - campuses: agrupar por 'name'",
                 total
             ));
+
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM initiatives WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Iniciativas: {}", items.join(", ")));
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM articles WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Artigos: {}", items.join(", ")));
+                    }
+                }
+            }
+            if let Ok(mut stmt) = conn.prepare("SELECT campus, COUNT(*) FROM researchers WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5") {
+                if let Ok(rows) = stmt.query_map([], |r| Ok(format!("{}: {}", r.get::<_, String>(0)?, r.get::<_, i64>(1)?))) {
+                    let items: Vec<String> = rows.filter_map(|r| r.ok()).collect();
+                    if !items.is_empty() {
+                        ctx.summary_notes.push(format!("Dados Reais - Top campi em Pesquisadores: {}", items.join(", ")));
+                    }
+                }
+            }
         }
         "src" => {
             ctx.project_name = "SRC (Curadoria de Extensão)".to_string();
@@ -427,13 +478,16 @@ Esquema e entidades disponíveis: {notes:?}.
 DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
 1. Responda SEMPRE em português claro, profissional e estruturado com Markdown.
 2. Formate SEMPRE tabelas comparativas e resumos em tabelas Markdown com colunas (ex: '| Categoria | Quantidade | Percentual |') para facilitar a leitura.
-3. GERAÇÃO DE IMAGENS E GRÁFICOS:
+3. ANÁLISE INTEGRADA DE MÚLTIPLAS TABELAS:
+   - Se a sua resposta contiver mais de uma tabela (ex: 2 ou 3 tabelas de diferentes métricas, entidades ou períodos), o seu texto explicativo em 'answer_markdown' DEVE OBRIGATORIAMENTE analisar, comentar e correlacionar TODAS as tabelas geradas (NUNCA responda ou conclua apenas com base na 1ª tabela!).
+   - Comente os destaques de cada tabela e forneça uma conclusão analítica integrada considerando todo o conjunto.
+4. GERAÇÃO DE IMAGENS E GRÁFICOS:
    - SEMPRE QUE O USUÁRIO SOLICITAR 'imagem', 'img', 'infográfico', 'gráfico', 'tabela' ou pedir dados quantitativos ou visuais:
-     Você DEVE OBRIGATORIAMENTE incluir pelo menos 1 gráfico no array 'charts'.
-     No array 'items' do gráfico, forneça os rótulos e contagens numéricas exatas.
-     Isso permite que a interface gere imediatamente o gráfico visual e a imagem PNG de alta resolução para download!
-4. NUNCA exponha dados sensíveis como CPFs ou e-mails pessoais.
-5. Retorne SEMPRE a resposta estritamente em formato JSON válido:
+     Você DEVE OBRIGATORIAMENTE incluir pelo menos 1 gráfico no array 'charts' (você pode incluir múltiplos gráficos, um para cada tabela/dimensão analisada).
+     No array 'items' de cada gráfico, forneça os rótulos e contagens numéricas exatas.
+     Isso permite que a interface gere imediatamente os gráficos visuais e a imagem PNG de alta resolução para download!
+5. NUNCA exponha dados sensíveis como CPFs ou e-mails pessoais.
+6. Retorne SEMPRE a resposta estritamente em formato JSON válido:
 {{
   \"answer_markdown\": \"sua resposta completa em markdown, incluindo tabelas com pipes |...\",
   \"charts\": [
