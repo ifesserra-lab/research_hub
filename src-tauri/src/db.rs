@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/005_horizon_v2_tables.sql"),
     include_str!("../migrations/006_person_linkedin_url.sql"),
     include_str!("../migrations/007_custom_dashboard_charts.sql"),
+    include_str!("../migrations/008_ai_chat_messages.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -121,7 +122,7 @@ mod tests {
     /// SEP-033: +3 tabelas do domínio SRC (src_meta, src_acoes, src_participacoes).
     /// SEP-035: +2 tabelas do domínio Egressos (egressos_files, egressos_rows).
     /// SEP-037: +2 tabelas do domínio Egressos-Dados (egressos_dados_files, egressos_dados_rows).
-    /// SEP-039: +15 tabelas do domínio Horizon v2 (hv2_*).
+    /// SEP-042: +1 tabela ai_chat_messages (40 tabelas no total).
     #[test]
     fn migration_creates_nineteen_tables() {
         let conn = open_in_memory().unwrap();
@@ -134,8 +135,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 39,
-            "esperado 39 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts)"
+            count, 40,
+            "esperado 40 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages)"
         );
     }
 
@@ -451,6 +452,19 @@ mod tests {
         let after: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
         assert_eq!(before, after);
         assert_eq!(after, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn migration_008_creates_ai_chat_messages_table() {
+        let conn = open_in_memory().unwrap();
+        let cols = table_columns(&conn, "ai_chat_messages");
+        assert!(cols.contains(&"id".to_string()));
+        assert!(cols.contains(&"scope".to_string()));
+        assert!(cols.contains(&"role".to_string()));
+        assert!(cols.contains(&"content".to_string()));
+        assert!(cols.contains(&"charts_json".to_string()));
+        assert!(cols.contains(&"image_data_url".to_string()));
+        assert!(cols.contains(&"created_at".to_string()));
     }
 
     /// SC-003: seeding twice leaves one admin, with the original hash.

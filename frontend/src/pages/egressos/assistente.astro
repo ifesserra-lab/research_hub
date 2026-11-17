@@ -1,0 +1,18 @@
+---
+import EgressosDashboard from '../../layouts/EgressosDashboard.astro';
+import AiChatbotPanel from '../../components/AiChatbotPanel.jsx';
+---
+
+<EgressosDashboard>
+  <div class="mb-6">
+    <h1 class="text-2xl font-bold text-slate-900 mb-1 flex items-center gap-2">
+      <span>🤖</span>
+      <span>Assistente IA (Gemini) — Egressos</span>
+    </h1>
+    <p class="text-sm text-slate-600">
+      Pergunte sobre os registros e arquivos importados da base de Egressos, consulte distribuições e gere imagens para apresentações.
+    </p>
+  </div>
+
+  <AiChatbotPanel client:load scope="egressos" title="🤖 Assistente IA — Egressos" />
+</EgressosDashboard>

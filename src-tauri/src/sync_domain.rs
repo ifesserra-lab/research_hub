@@ -165,8 +165,28 @@ pub struct SyncConfigFile {
     pub version: u32,
     #[serde(default)]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_model: Option<String>,
     #[serde(default)]
     pub projects: HashMap<String, ProjectSyncConfig>,
+}
+
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GeminiTokenStatusView {
+    pub has_token: bool,
+    pub token_hint: Option<String>,
+    pub model: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GeminiTokenTestResult {
+    pub valid: bool,
+    pub model: String,
+    pub message: String,
 }
 
 /// Default manual: `version` começa em 1 (o derive daria 0).
@@ -175,6 +195,8 @@ impl Default for SyncConfigFile {
         Self {
             version: default_version(),
             token: None,
+            gemini_token: None,
+            gemini_model: None,
             projects: HashMap::new(),
         }
     }
@@ -733,6 +755,56 @@ pub fn config_view(project: &str, file: &SyncConfigFile) -> Result<SyncConfigVie
     })
 }
 
+/// Constrói a visão pública do token Gemini (FR-001, FR-002: nunca expõe a chave completa).
+pub fn gemini_token_view(file: &SyncConfigFile) -> GeminiTokenStatusView {
+    GeminiTokenStatusView {
+        has_token: file.gemini_token.is_some(),
+        token_hint: token_hint(&file.gemini_token),
+        model: file
+            .gemini_model
+            .clone()
+            .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string()),
+    }
+}
+
+/// Consulta o status atual do token Gemini a partir de `sync_config.json`.
+pub fn gemini_token_status(data_dir: &Path) -> Result<GeminiTokenStatusView, AppError> {
+    let file = load_config(data_dir)?;
+    Ok(gemini_token_view(&file))
+}
+
+/// Salva ou atualiza a chave do Gemini e o modelo preferencial em `sync_config.json` (permissão `0600`).
+pub fn save_gemini_token(
+    data_dir: &Path,
+    token: &str,
+    model: Option<&str>,
+) -> Result<GeminiTokenStatusView, AppError> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(AppError::SyncConfig(
+            "Chave de API do Gemini não pode ficar vazia.".into(),
+        ));
+    }
+    let mut file = load_config(data_dir)?;
+    file.gemini_token = Some(token.to_string());
+    if let Some(m) = model {
+        let m = m.trim();
+        if !m.is_empty() {
+            file.gemini_model = Some(m.to_string());
+        }
+    }
+    save_config(data_dir, &file)?;
+    Ok(gemini_token_view(&file))
+}
+
+/// Remove a chave do Gemini de `sync_config.json`.
+pub fn remove_gemini_token(data_dir: &Path) -> Result<(), AppError> {
+    let mut file = load_config(data_dir)?;
+    file.gemini_token = None;
+    save_config(data_dir, &file)?;
+    Ok(())
+}
+
 /// Salva o destino de um projeto após validar (regras do data-model.md).
 /// O token e os demais projetos são preservados no arquivo.
 pub fn set_project_config(
@@ -824,6 +896,33 @@ mod tests {
         let loaded = load_config(d.path()).unwrap();
         assert_eq!(loaded, cfg);
         assert_eq!(loaded.project("src").unwrap().repo, "rafaeldeps/src-sync");
+    }
+
+    #[test]
+    fn gemini_config_salva_recarrega_e_remove() {
+        let d = dir();
+        let status_init = gemini_token_status(d.path()).unwrap();
+        assert!(!status_init.has_token);
+        assert_eq!(status_init.model, DEFAULT_GEMINI_MODEL);
+
+        let saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-2.5-flash")).unwrap();
+        assert!(saved.has_token);
+        assert_eq!(saved.token_hint.as_deref(), Some("abcd"));
+        assert_eq!(saved.model, "gemini-2.5-flash");
+
+        // Recarregar
+        let loaded = gemini_token_status(d.path()).unwrap();
+        assert_eq!(loaded, saved);
+
+        // O token completo nunca aparece na view
+        let json = serde_json::to_string(&loaded).unwrap();
+        assert!(!json.contains("AIzaSy1234567890abcd"));
+
+        // Remover
+        remove_gemini_token(d.path()).unwrap();
+        let after_remove = gemini_token_status(d.path()).unwrap();
+        assert!(!after_remove.has_token);
+        assert!(after_remove.token_hint.is_none());
     }
 
     #[test]

@@ -1,0 +1,1007 @@
+//! ai_chatbot.rs — Motor do Agente de IA Chatbot (Gemini) nas 5 abas.
+//!
+//! Lida com a persistência de histórico por escopo (`ai_chat_messages`),
+//! extração de contexto analítico com anonimização de PII, chamada à API Gemini
+//! e geração híbrida de gráficos e infográficos visuais em PNG/SVG.
+
+use crate::analytics::{ChartItem, FilterSpec};
+use crate::error::AppError;
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+
+pub const VALID_SCOPES: &[&str] = &[
+    "horizon-v2",
+    "horizon",
+    "src",
+    "egressos",
+    "egressos-dados",
+];
+
+pub fn validate_scope(scope: &str) -> Result<(), AppError> {
+    if VALID_SCOPES.contains(&scope) {
+        Ok(())
+    } else {
+        Err(AppError::Validation(format!(
+            "Escopo de IA inválido: '{scope}'. Válidos: {:?}",
+            VALID_SCOPES
+        )))
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct GeneratedChartPayload {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub kind: String,
+    pub entity: String,
+    pub group_by: String,
+    pub metric: String,
+    pub metric_field: Option<String>,
+    #[serde(default)]
+    pub filter_spec: FilterSpec,
+    #[serde(default)]
+    pub items: Vec<ChartItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AiChatMessageRecord {
+    pub id: i64,
+    pub scope: String,
+    pub role: String,
+    pub content: String,
+    pub charts: Vec<GeneratedChartPayload>,
+    pub image_data_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct AskAiChatbotInput {
+    pub scope: String,
+    pub message: String,
+    #[serde(default)]
+    pub generate_image: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct WorkspaceAiContext {
+    pub scope: String,
+    pub project_name: String,
+    pub total_records: i64,
+    pub table_counts: Vec<(String, i64)>,
+    pub available_entities: Vec<String>,
+    pub summary_notes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GeminiStructuredAnswer {
+    pub answer_markdown: String,
+    #[serde(default)]
+    pub charts: Vec<GeminiChartProposal>,
+    #[serde(default)]
+    pub image_prompt: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct GeminiChartProposal {
+    pub title: String,
+    pub subtitle: Option<String>,
+    #[serde(default = "default_chart_kind")]
+    pub kind: String,
+    pub entity: String,
+    pub group_by: String,
+    #[serde(default = "default_metric")]
+    pub metric: String,
+    pub metric_field: Option<String>,
+}
+
+fn default_chart_kind() -> String {
+    "bar".to_string()
+}
+
+fn default_metric() -> String {
+    "count".to_string()
+}
+
+pub fn build_workspace_context(
+    conn: &Connection,
+    scope: &str,
+    _user_query: &str,
+) -> Result<WorkspaceAiContext, AppError> {
+    validate_scope(scope)?;
+
+    let mut ctx = WorkspaceAiContext {
+        scope: scope.to_string(),
+        ..Default::default()
+    };
+
+    match scope {
+        "horizon-v2" => {
+            ctx.project_name = "Horizon (v2)".to_string();
+            let tables = [
+                ("hv2_researchers", "Pesquisadores"),
+                ("hv2_articles", "Artigos"),
+                ("hv2_groups", "Grupos de Pesquisa"),
+                ("hv2_initiatives", "Iniciativas / Projetos"),
+                ("hv2_advisorships", "Orientações"),
+                ("hv2_awards", "Prêmios"),
+                ("hv2_students", "Estudantes"),
+                ("hv2_campuses", "Campi"),
+                ("hv2_organizations", "Organizações"),
+                ("hv2_fellowships", "Bolsas"),
+                ("hv2_proficiencies", "Proficiências"),
+                ("hv2_professional_activities", "Atividades Profissionais"),
+                ("hv2_knowledge_areas", "Áreas do Conhecimento"),
+                ("hv2_languages", "Idiomas"),
+                ("hv2_research_productions", "Produções de Pesquisa"),
+            ];
+            let mut total = 0i64;
+            for (tbl, label) in tables {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {tbl}"), [], |r| r.get(0))
+                    .unwrap_or(0);
+                total += count;
+                ctx.table_counts.push((label.to_string(), count));
+                ctx.available_entities.push(tbl.to_string());
+            }
+            ctx.total_records = total;
+            ctx.summary_notes.push(format!(
+                "Base Horizon v2 com {} entidades acadêmicas e total de {} registros.",
+                tables.len(),
+                total
+            ));
+        }
+        "horizon" => {
+            ctx.project_name = "Horizon Legacy".to_string();
+            let tables = [
+                ("researchers", "Pesquisadores"),
+                ("articles", "Artigos"),
+                ("research_groups", "Grupos de Pesquisa"),
+                ("initiatives", "Iniciativas / Projetos"),
+                ("advisorships", "Orientações"),
+                ("awards", "Prêmios"),
+                ("students", "Estudantes"),
+                ("campuses", "Campi"),
+                ("organizations", "Organizações"),
+                ("fellowships", "Bolsas"),
+                ("proficiencies", "Proficiências"),
+                ("professional_activities", "Atividades Profissionais"),
+                ("knowledge_areas", "Áreas do Conhecimento"),
+                ("languages", "Idiomas"),
+                ("research_productions", "Produções de Pesquisa"),
+            ];
+            let mut total = 0i64;
+            for (tbl, label) in tables {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {tbl}"), [], |r| r.get(0))
+                    .unwrap_or(0);
+                total += count;
+                ctx.table_counts.push((label.to_string(), count));
+                ctx.available_entities.push(tbl.to_string());
+            }
+            ctx.total_records = total;
+            ctx.summary_notes.push(format!(
+                "Base Horizon Legacy com total de {} registros.",
+                total
+            ));
+        }
+        "src" => {
+            ctx.project_name = "SRC (Curadoria de Extensão)".to_string();
+            let count_acoes: i64 = conn
+                .query_row("SELECT COUNT(*) FROM src_acoes", [], |r| r.get(0))
+                .unwrap_or(0);
+            let count_part: i64 = conn
+                .query_row("SELECT COUNT(*) FROM src_participacoes", [], |r| r.get(0))
+                .unwrap_or(0);
+
+            ctx.total_records = count_acoes + count_part;
+            ctx.table_counts.push(("Ações de Extensão".to_string(), count_acoes));
+            ctx.table_counts.push(("Participações em Ações".to_string(), count_part));
+            ctx.available_entities.push("src_acoes".to_string());
+            ctx.available_entities.push("src_participacoes".to_string());
+
+            // Agregações anonimizadas por campus e natureza (sem dados individuais de pessoas)
+            let mut stmt = conn.prepare(
+                "SELECT campus, COUNT(*) FROM src_acoes WHERE campus IS NOT NULL AND campus != '' GROUP BY campus ORDER BY 2 DESC LIMIT 5",
+            )?;
+            let campus_counts: Vec<String> = stmt
+                .query_map([], |r| {
+                    Ok(format!(
+                        "{}: {}",
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?
+                    ))
+                })?
+                .filter_map(|r| r.ok())
+                .collect();
+
+            if !campus_counts.is_empty() {
+                ctx.summary_notes.push(format!(
+                    "Top campi em ações: {}",
+                    campus_counts.join(", ")
+                ));
+            }
+        }
+        "egressos" => {
+            ctx.project_name = "Egressos".to_string();
+            let count_files: i64 = conn
+                .query_row("SELECT COUNT(*) FROM egressos_files", [], |r| r.get(0))
+                .unwrap_or(0);
+            let count_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM egressos_rows", [], |r| r.get(0))
+                .unwrap_or(0);
+
+            ctx.total_records = count_rows;
+            ctx.table_counts.push(("Arquivos Egressos".to_string(), count_files));
+            ctx.table_counts.push(("Registros de Egressos".to_string(), count_rows));
+            ctx.available_entities.push("egressos_rows".to_string());
+        }
+        "egressos-dados" => {
+            ctx.project_name = "Egressos — Dados".to_string();
+            let count_files: i64 = conn
+                .query_row("SELECT COUNT(*) FROM egressos_dados_files", [], |r| r.get(0))
+                .unwrap_or(0);
+            let count_rows: i64 = conn
+                .query_row("SELECT COUNT(*) FROM egressos_dados_rows", [], |r| r.get(0))
+                .unwrap_or(0);
+
+            ctx.total_records = count_rows;
+            ctx.table_counts.push(("Tabelas / Arquivos".to_string(), count_files));
+            ctx.table_counts.push(("Total de Linhas Carregadas".to_string(), count_rows));
+            ctx.available_entities.push("egressos_dados_rows".to_string());
+        }
+        _ => {}
+    }
+
+    Ok(ctx)
+}
+
+/// Gera imagem vetorial SVG de infográfico embutida como Data URL base64.
+pub fn generate_svg_infographic(
+    title: &str,
+    subtitle: Option<&str>,
+    items: &[ChartItem],
+) -> String {
+    use base64::Engine;
+    let sub = subtitle.unwrap_or("ResearchHub Academic Analytics");
+    let mut bars = String::new();
+    let max_count = items.iter().map(|i| i.count).max().unwrap_or(1).max(1);
+
+    let colors = [
+        "#2563eb", "#3b82f6", "#60a5fa", "#0ea5e9", "#06b6d4", "#10b981", "#8b5cf6",
+    ];
+
+    for (idx, item) in items.iter().take(6).enumerate() {
+        let y = 130 + idx * 46;
+        let color = colors[idx % colors.len()];
+        let width = ((item.count as f64 / max_count as f64) * 360.0).max(12.0) as usize;
+        let label = if item.label.len() > 24 {
+            format!("{}…", &item.label[..22])
+        } else {
+            item.label.clone()
+        };
+        let val_text = item
+            .formatted_value
+            .clone()
+            .unwrap_or_else(|| item.count.to_string());
+
+        bars.push_str(&format!(
+            r##"<text x="40" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
+            <rect x="230" y="{}" width="{}" height="22" rx="4" fill="{}" />
+            <text x="{}" y="{}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
+            y + 16,
+            html_escape(&label),
+            y,
+            width,
+            color,
+            240 + width,
+            y + 16,
+            val_text,
+            item.percentage
+        ));
+    }
+
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" style="background:#ffffff;border-radius:12px;">
+        <rect width="760" height="440" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+        <rect x="0" y="0" width="760" height="74" rx="12" fill="#f8fafc" />
+        <text x="36" y="38" font-family="sans-serif" font-size="18" font-weight="bold" fill="#0f172a">{}</text>
+        <text x="36" y="60" font-family="sans-serif" font-size="12" fill="#64748b">{}</text>
+        {}
+        <line x1="36" y1="400" x2="724" y2="400" stroke="#f1f5f9" stroke-width="1"/>
+        <text x="36" y="422" font-family="sans-serif" font-size="11" fill="#94a3b8">Portal do Professor IFES Serra • ResearchHub Gemini AI</text>
+        </svg>"##,
+        html_escape(title),
+        html_escape(sub),
+        bars
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+    format!("data:image/svg+xml;base64,{b64}")
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+/// Executa a chamada HTTPS à API do Google Gemini com timeout de 45 segundos.
+pub async fn call_gemini_api(
+    base_url: &str,
+    token: &str,
+    model: &str,
+    ctx: &WorkspaceAiContext,
+    msg_text: &str,
+) -> Result<(String, Vec<GeminiChartProposal>), AppError> {
+    let system_prompt = format!(
+        "Você é o assistente inteligente de IA analítica do ResearchHub (Portal do Professor IFES Serra).
+Você está respondendo perguntas sobre a aba ativa '{}' ({}).
+Total de registros: {}.
+Contagens por tabela: {:?}.
+Resumos adicionais: {:?}.
+Diretrizes fundamentais:
+- Responda SEMPRE em português claro, objetivo e estruturado em Markdown.
+- Baseie suas afirmações estritamente nos dados informados no contexto.
+- NUNCA exponha dados pessoais identificáveis (CPFs, e-mails pessoais).
+- Se a pergunta envolver gráficos, rankings, comparações ou se for solicitada uma visualização/imagem, você DEVE propor um gráfico na chave 'charts' do JSON.
+- Retorne SEMPRE sua resposta em formato JSON estrito:
+{{
+  \"answer_markdown\": \"resposta detalhada em markdown...\",
+  \"charts\": [
+    {{
+      \"title\": \"Título do Gráfico\",
+      \"subtitle\": \"Subtítulo opcional\",
+      \"kind\": \"bar\" | \"donut\" | \"columns\",
+      \"entity\": \"nome_da_tabela\",
+      \"group_by\": \"nome_da_coluna_de_agrupamento\",
+      \"metric\": \"count\",
+      \"metric_field\": null
+    }}
+  ],
+  \"image_prompt\": null
+}}",
+        ctx.scope, ctx.project_name, ctx.total_records, ctx.table_counts, ctx.summary_notes
+    );
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(45))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    let endpoint = format!(
+        "{}/v1beta/models/{}:generateContent?key={}",
+        base_url.trim_end_matches('/'),
+        model,
+        token
+    );
+
+    let req_body = serde_json::json!({
+        "contents": [
+            {
+                "role": "user",
+                "parts": [
+                    { "text": msg_text }
+                ]
+            }
+        ],
+        "systemInstruction": {
+            "parts": [
+                { "text": system_prompt }
+            ]
+        },
+        "generationConfig": {
+            "temperature": 0.2,
+            "responseMimeType": "application/json"
+        }
+    });
+
+    let resp = client.post(&endpoint).json(&req_body).send().await.map_err(|e| {
+        AppError::Network(format!("Falha ao conectar com o Gemini: {e}"))
+    })?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        if status.as_u16() == 429 {
+            return Err(AppError::AiChatbot(
+                "Limite de requisições excedido na sua conta Google Gemini (HTTP 429). Tente novamente mais tarde.".into(),
+            ));
+        }
+        let body: serde_json::Value = resp.json().await.unwrap_or_default();
+        let msg = body
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("Falha ao processar resposta do Gemini.");
+        return Err(AppError::AiChatbot(format!(
+            "Erro do Gemini (HTTP {}): {}",
+            status.as_u16(),
+            msg
+        )));
+    }
+
+    let gemini_resp: serde_json::Value = resp.json().await.unwrap_or_default();
+    let raw_text = gemini_resp
+        .get("candidates")
+        .and_then(|c| c.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|cand| cand.get("content"))
+        .and_then(|cont| cont.get("parts"))
+        .and_then(|parts| parts.as_array())
+        .and_then(|arr| arr.first())
+        .and_then(|part| part.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("");
+
+    let structured: GeminiStructuredAnswer = serde_json::from_str(raw_text).unwrap_or_else(|_| {
+        GeminiStructuredAnswer {
+            answer_markdown: raw_text.to_string(),
+            charts: Vec::new(),
+            image_prompt: None,
+        }
+    });
+
+    Ok((structured.answer_markdown, structured.charts))
+}
+
+/// Avalia as especificações de gráficos retornadas pelo Gemini contra o banco local
+/// e gera o Data URL do infográfico visual correspondente.
+pub fn evaluate_charts_and_infographic(
+    conn: &Connection,
+    scope: &str,
+    charts: Vec<GeminiChartProposal>,
+) -> (Vec<GeneratedChartPayload>, Option<String>) {
+    let mut evaluated_charts: Vec<GeneratedChartPayload> = Vec::new();
+
+    for chart in charts {
+        let fake_cfg = crate::analytics::CustomDashboardChart {
+            id: 0,
+            scope: scope.to_string(),
+            entity: chart.entity.clone(),
+            title: chart.title.clone(),
+            group_by: chart.group_by.clone(),
+            metric: chart.metric.clone(),
+            metric_field: chart.metric_field.clone(),
+            kind: chart.kind.clone(),
+            filter_logic: "and".to_string(),
+            filters: Vec::new(),
+            created_at: String::new(),
+        };
+
+        let calculated_items = match crate::analytics::compute_custom_chart_section(
+            conn,
+            &fake_cfg,
+            &FilterSpec::default(),
+        ) {
+            Ok(sec) => sec.items,
+            Err(_) => Vec::new(),
+        };
+
+        evaluated_charts.push(GeneratedChartPayload {
+            title: chart.title,
+            subtitle: chart.subtitle,
+            kind: chart.kind,
+            entity: chart.entity,
+            group_by: chart.group_by,
+            metric: chart.metric,
+            metric_field: chart.metric_field,
+            filter_spec: FilterSpec::default(),
+            items: calculated_items,
+        });
+    }
+
+    let image_data_url = evaluated_charts.first().map(|c| {
+        generate_svg_infographic(
+            &c.title,
+            c.subtitle.as_deref(),
+            &c.items,
+        )
+    });
+
+    (evaluated_charts, image_data_url)
+}
+
+/// Envia uma pergunta ao Chatbot Gemini com o contexto analítico da aba ativa,
+/// computa gráficos estruturados sobre o SQLite local e salva a interação.
+pub async fn send_ai_chat_message(
+    conn: &Connection,
+    scope: &str,
+    message: &str,
+    _generate_image: bool,
+    base_url_override: Option<&str>,
+    token: &str,
+    model_override: Option<&str>,
+) -> Result<Vec<AiChatMessageRecord>, AppError> {
+    validate_scope(scope)?;
+    let msg_text = message.trim();
+    if msg_text.is_empty() {
+        return Err(AppError::Validation(
+            "A mensagem não pode ficar vazia.".into(),
+        ));
+    }
+
+    // 1. Salva a pergunta do usuário no histórico
+    insert_message(conn, scope, "user", msg_text, &[], None)?;
+
+    // 2. Extrai contexto da aba ativa
+    let ctx = build_workspace_context(conn, scope, msg_text)?;
+
+    // 3. Monta o endpoint e modelo
+    let base_url = base_url_override.unwrap_or(GEMINI_API_BASE);
+    let model = model_override.unwrap_or(crate::sync_domain::DEFAULT_GEMINI_MODEL);
+
+    // 4. Consulta a API Gemini
+    let (answer_markdown, raw_charts) =
+        call_gemini_api(base_url, token, model, &ctx, msg_text).await?;
+
+    // 5. Avalia gráficos contra dados locais e gera infográfico
+    let (evaluated_charts, image_data_url) =
+        evaluate_charts_and_infographic(conn, scope, raw_charts);
+
+    // 6. Salva a resposta do assistente no SQLite
+    insert_message(
+        conn,
+        scope,
+        "assistant",
+        &answer_markdown,
+        &evaluated_charts,
+        image_data_url.as_deref(),
+    )?;
+
+    // 7. Retorna histórico completo da aba
+    list_messages_by_scope(conn, scope)
+}
+
+pub const GEMINI_API_BASE: &str = "https://generativelanguage.googleapis.com";
+
+pub struct GeminiClient {
+    pub base_url: String,
+    pub token: String,
+    pub model: String,
+    pub client: reqwest::Client,
+}
+
+impl GeminiClient {
+    pub fn new(
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+        model: Option<String>,
+    ) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(45))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            base_url: base_url.into(),
+            token: token.into(),
+            model: model.unwrap_or_else(|| crate::sync_domain::DEFAULT_GEMINI_MODEL.to_string()),
+            client,
+        }
+    }
+
+    /// Testa a validade da chave do Gemini consultando o endpoint `v1beta/models`.
+    pub async fn test_token(&self) -> Result<crate::sync_domain::GeminiTokenTestResult, AppError> {
+        let url = format!(
+            "{}/v1beta/models?key={}",
+            self.base_url.trim_end_matches('/'),
+            self.token
+        );
+        let resp = self.client.get(&url).send().await.map_err(|e| {
+            AppError::Network(format!("Falha de conexão com a API do Gemini: {e}"))
+        })?;
+
+        let status = resp.status();
+        if status.is_success() {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let mut available_models = Vec::new();
+            if let Some(models) = body.get("models").and_then(|m| m.as_array()) {
+                for m in models {
+                    if let Some(name) = m.get("name").and_then(|n| n.as_str()) {
+                        let short_name = name.strip_prefix("models/").unwrap_or(name);
+                        available_models.push(short_name.to_string());
+                    }
+                }
+            }
+            let active_model = if available_models.contains(&self.model) {
+                self.model.clone()
+            } else {
+                available_models
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| self.model.clone())
+            };
+
+            Ok(crate::sync_domain::GeminiTokenTestResult {
+                valid: true,
+                model: active_model,
+                message: "Chave de API do Gemini válida e conectada com sucesso.".to_string(),
+            })
+        } else if status.as_u16() == 429 {
+            Err(AppError::AiChatbot(
+                "Limite de requisições excedido na sua conta Google Gemini (HTTP 429). Tente novamente mais tarde.".into(),
+            ))
+        } else {
+            let body: serde_json::Value = resp.json().await.unwrap_or_default();
+            let msg = body
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .unwrap_or("Chave de API do Gemini inválida ou não autorizada.");
+            Err(AppError::AiChatbot(format!(
+                "Chave de API do Gemini inválida (HTTP {}): {}",
+                status.as_u16(),
+                msg
+            )))
+        }
+    }
+}
+
+/// Insere uma nova mensagem no histórico SQLite da aba especificada.
+pub fn insert_message(
+    conn: &Connection,
+    scope: &str,
+    role: &str,
+    content: &str,
+    charts: &[GeneratedChartPayload],
+    image_data_url: Option<&str>,
+) -> Result<AiChatMessageRecord, AppError> {
+    validate_scope(scope)?;
+    if role != "user" && role != "assistant" {
+        return Err(AppError::Validation(format!(
+            "Papel de mensagem inválido: '{role}'. Deve ser 'user' ou 'assistant'."
+        )));
+    }
+
+    let charts_json = serde_json::to_string(charts).unwrap_or_else(|_| "[]".to_string());
+
+    conn.execute(
+        "INSERT INTO ai_chat_messages (scope, role, content, charts_json, image_data_url)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![scope, role, content, charts_json, image_data_url],
+    )?;
+
+    let id = conn.last_insert_rowid();
+
+    let created_at: String = conn.query_row(
+        "SELECT created_at FROM ai_chat_messages WHERE id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+
+    Ok(AiChatMessageRecord {
+        id,
+        scope: scope.to_string(),
+        role: role.to_string(),
+        content: content.to_string(),
+        charts: charts.to_vec(),
+        image_data_url: image_data_url.map(|s| s.to_string()),
+        created_at,
+    })
+}
+
+/// Lista todas as mensagens salvas para a aba informada em ordem cronológica.
+pub fn list_messages_by_scope(
+    conn: &Connection,
+    scope: &str,
+) -> Result<Vec<AiChatMessageRecord>, AppError> {
+    validate_scope(scope)?;
+
+    let mut stmt = conn.prepare(
+        "SELECT id, scope, role, content, charts_json, image_data_url, created_at
+         FROM ai_chat_messages
+         WHERE scope = ?1
+         ORDER BY id ASC",
+    )?;
+
+    let rows = stmt.query_map(params![scope], |r| {
+        let charts_json: String = r.get(4)?;
+        let charts: Vec<GeneratedChartPayload> =
+            serde_json::from_str(&charts_json).unwrap_or_default();
+
+        Ok(AiChatMessageRecord {
+            id: r.get(0)?,
+            scope: r.get(1)?,
+            role: r.get(2)?,
+            content: r.get(3)?,
+            charts,
+            image_data_url: r.get(5)?,
+            created_at: r.get(6)?,
+        })
+    })?;
+
+    let mut list = Vec::new();
+    for row in rows {
+        list.push(row?);
+    }
+    Ok(list)
+}
+
+/// Apaga todo o histórico de mensagens de uma aba específica (ação "Limpar Conversa").
+pub fn clear_messages_by_scope(conn: &Connection, scope: &str) -> Result<(), AppError> {
+    validate_scope(scope)?;
+    conn.execute(
+        "DELETE FROM ai_chat_messages WHERE scope = ?1",
+        params![scope],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::open_in_memory;
+
+    #[test]
+    fn chat_messages_crud_e_isolamento_por_scope() {
+        let conn = open_in_memory().unwrap();
+
+        // 1. Inicialmente vazio
+        let horizon_msgs = list_messages_by_scope(&conn, "horizon-v2").unwrap();
+        assert!(horizon_msgs.is_empty());
+
+        // 2. Insere mensagem de usuário em horizon-v2
+        let user_msg = insert_message(
+            &conn,
+            "horizon-v2",
+            "user",
+            "Quantos projetos ativos existem?",
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(user_msg.scope, "horizon-v2");
+        assert_eq!(user_msg.role, "user");
+        assert_eq!(user_msg.content, "Quantos projetos ativos existem?");
+
+        // 3. Insere mensagem de assistente com gráfico
+        let chart = GeneratedChartPayload {
+            title: "Projetos por Campus".to_string(),
+            subtitle: Some("Top 5".to_string()),
+            kind: "bar".to_string(),
+            entity: "initiatives".to_string(),
+            group_by: "campus".to_string(),
+            metric: "count".to_string(),
+            metric_field: None,
+            filter_spec: FilterSpec::default(),
+            items: vec![ChartItem {
+                label: "Serra".to_string(),
+                count: 42,
+                secondary_value: None,
+                formatted_value: None,
+                percentage: 100.0,
+            }],
+        };
+
+        let assistant_msg = insert_message(
+            &conn,
+            "horizon-v2",
+            "assistant",
+            "Existem 42 projetos no campus Serra.",
+            &[chart],
+            Some("data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="),
+        )
+        .unwrap();
+        assert_eq!(assistant_msg.charts.len(), 1);
+        assert_eq!(assistant_msg.charts[0].title, "Projetos por Campus");
+        assert!(assistant_msg.image_data_url.is_some());
+
+        // 4. Insere mensagem no escopo 'src' e verifica isolamento
+        insert_message(
+            &conn,
+            "src",
+            "user",
+            "Quais são as ações de extensão?",
+            &[],
+            None,
+        )
+        .unwrap();
+
+        let horizon_list = list_messages_by_scope(&conn, "horizon-v2").unwrap();
+        assert_eq!(horizon_list.len(), 2);
+
+        let src_list = list_messages_by_scope(&conn, "src").unwrap();
+        assert_eq!(src_list.len(), 1);
+        assert_eq!(src_list[0].content, "Quais são as ações de extensão?");
+
+        // 5. Limpa conversa de horizon-v2; src permanece intacto
+        clear_messages_by_scope(&conn, "horizon-v2").unwrap();
+        assert_eq!(list_messages_by_scope(&conn, "horizon-v2").unwrap().len(), 0);
+        assert_eq!(list_messages_by_scope(&conn, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rejeita_scope_e_role_invalidos() {
+        let conn = open_in_memory().unwrap();
+        let err_scope = insert_message(&conn, "escopo_inexistente", "user", "olá", &[], None);
+        assert!(err_scope.is_err());
+
+        let err_role = insert_message(&conn, "horizon", "admin", "olá", &[], None);
+        assert!(err_role.is_err());
+    }
+
+    #[tokio::test]
+    async fn gemini_client_test_token_sucesso() {
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .and(query_param("key", "valid_key"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "models": [
+                    { "name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash" }
+                ]
+            })))
+            .mount(&server)
+            .await;
+
+        let client = GeminiClient::new(server.uri(), "valid_key", Some("gemini-2.5-flash".into()));
+        let res = client.test_token().await.unwrap();
+        assert!(res.valid);
+        assert_eq!(res.model, "gemini-2.5-flash");
+    }
+
+    #[tokio::test]
+    async fn gemini_client_test_token_chave_invalida_retorna_erro() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                "error": {
+                    "code": 400,
+                    "message": "API key not valid. Please pass a valid API key.",
+                    "status": "INVALID_ARGUMENT"
+                }
+            })))
+            .mount(&server)
+            .await;
+
+        let client = GeminiClient::new(server.uri(), "bad_key", None);
+        let err = client.test_token().await.unwrap_err();
+        assert_eq!(err.kind(), "ai_chatbot");
+        assert!(err.to_string().contains("API key not valid"));
+    }
+
+    #[tokio::test]
+    async fn gemini_client_test_token_rate_limit_429() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+
+        Mock::given(method("GET"))
+            .and(path("/v1beta/models"))
+            .respond_with(ResponseTemplate::new(429))
+            .mount(&server)
+            .await;
+
+        let client = GeminiClient::new(server.uri(), "limited_key", None);
+        let err = client.test_token().await.unwrap_err();
+        assert_eq!(err.kind(), "ai_chatbot");
+        assert!(err.to_string().contains("Limite de requisições excedido"));
+    }
+
+    #[test]
+    fn context_extraction_e_redacao_pii_nas_5_abas() {
+        let conn = open_in_memory().unwrap();
+
+        // 1. horizon-v2
+        let ctx_hv2 = build_workspace_context(&conn, "horizon-v2", "projetos").unwrap();
+        assert_eq!(ctx_hv2.scope, "horizon-v2");
+        assert!(ctx_hv2.project_name.contains("Horizon"));
+
+        // 2. horizon legacy
+        let ctx_h = build_workspace_context(&conn, "horizon", "pesquisadores").unwrap();
+        assert_eq!(ctx_h.scope, "horizon");
+
+        // 3. src (com dados inseridos contendo CPF e e-mail no raw_json)
+        conn.execute(
+            "INSERT INTO src_acoes (id, acao_id, raw_json, titulo, campus, natureza, tipo)
+             VALUES (1, 'AC01', '{}', 'Projeto Robótica', 'Serra', 'Extensão', 'Projeto')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO src_participacoes (id, acao_row_id, ord, tipo, nome, raw_json)
+             VALUES (1, 1, 1, 'Servidor', 'Fulano da Silva', '{\"cpf\":\"123.456.789-00\",\"email\":\"fulano@gmail.com\"}')",
+            [],
+        ).unwrap();
+
+        let ctx_src = build_workspace_context(&conn, "src", "participantes").unwrap();
+        assert_eq!(ctx_src.scope, "src");
+        let ctx_json = serde_json::to_string(&ctx_src).unwrap();
+        // GARANTIA DE PII: CPF e e-mail jamais devem constar no contexto enviado à IA!
+        assert!(!ctx_json.contains("123.456.789-00"));
+        assert!(!ctx_json.contains("fulano@gmail.com"));
+        assert!(!ctx_json.contains("Fulano da Silva"));
+
+        // 4. egressos
+        let ctx_egressos = build_workspace_context(&conn, "egressos", "cursos").unwrap();
+        assert_eq!(ctx_egressos.scope, "egressos");
+
+        // 5. egressos-dados
+        let ctx_egressos_dados = build_workspace_context(&conn, "egressos-dados", "indicadores").unwrap();
+        assert_eq!(ctx_egressos_dados.scope, "egressos-dados");
+    }
+
+    #[tokio::test]
+    async fn send_ai_chat_message_com_mock_gemini() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let conn = open_in_memory().unwrap();
+        let server = MockServer::start().await;
+
+        conn.execute(
+            "INSERT INTO campuses (id, name) VALUES (1, 'Serra')",
+            [],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO initiatives (id, name, campus) VALUES (10, 'Iniciativa IA', 'Serra')",
+            [],
+        ).unwrap();
+
+        let mock_gemini_resp = serde_json::json!({
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": serde_json::to_string(&serde_json::json!({
+                                    "answer_markdown": "O campus Serra possui iniciativas cadastradas.",
+                                    "charts": [
+                                        {
+                                            "title": "Projetos por Campus",
+                                            "subtitle": null,
+                                            "kind": "bar",
+                                            "entity": "initiatives",
+                                            "group_by": "campus",
+                                            "metric": "count",
+                                            "metric_field": null
+                                        }
+                                    ],
+                                    "image_prompt": null
+                                })).unwrap()
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-2.5-flash:generateContent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(mock_gemini_resp))
+            .mount(&server)
+            .await;
+
+        let history = send_ai_chat_message(
+            &conn,
+            "horizon",
+            "Quais são os projetos por campus?",
+            false,
+            Some(&server.uri()),
+            "valid_token",
+            Some("gemini-2.5-flash"),
+        )
+        .await
+        .unwrap();
+
+        // Retorna histórico atualizado com 2 mensagens (pergunta + resposta)
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].role, "user");
+        assert_eq!(history[0].content, "Quais são os projetos por campus?");
+
+        assert_eq!(history[1].role, "assistant");
+        assert!(history[1].content.contains("O campus Serra possui iniciativas"));
+        assert_eq!(history[1].charts.len(), 1);
+        assert_eq!(history[1].charts[0].title, "Projetos por Campus");
+        assert!(history[1].image_data_url.is_some());
+    }
+}

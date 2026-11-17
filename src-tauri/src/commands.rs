@@ -1013,6 +1013,159 @@ pub fn github_remove_token(
     Ok(())
 }
 
+// ---------------------------------------------------- Gemini AI Token (SEP-042)
+
+#[tauri::command(async)]
+pub fn gemini_token_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::sync_domain::GeminiTokenStatusView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::gemini_token_status(&data_dir)
+}
+
+#[tauri::command(async)]
+pub fn gemini_save_token(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    token: String,
+    model: Option<String>,
+) -> Result<crate::sync_domain::GeminiTokenStatusView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::save_gemini_token(&data_dir, &token, model.as_deref())
+}
+
+#[tauri::command(async)]
+pub async fn gemini_test_token(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::sync_domain::GeminiTokenTestResult, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    let file = crate::sync_domain::load_config(&data_dir)?;
+    let token = file.gemini_token.ok_or_else(|| {
+        AppError::SyncConfig("Nenhuma chave de API do Gemini configurada.".into())
+    })?;
+    let client = crate::ai_chatbot::GeminiClient::new(
+        crate::ai_chatbot::GEMINI_API_BASE,
+        token,
+        file.gemini_model,
+    );
+    client.test_token().await
+}
+
+#[tauri::command(async)]
+pub fn gemini_remove_token(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::remove_gemini_token(&data_dir)
+}
+
+// ---------------------------------------------------- AI Chatbot Assistant (SEP-042)
+
+#[tauri::command(async)]
+pub fn ai_list_messages(
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<Vec<crate::ai_chatbot::AiChatMessageRecord>, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_chatbot::list_messages_by_scope(&conn, &scope)
+}
+
+#[tauri::command(async)]
+pub async fn ai_send_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    payload: crate::ai_chatbot::AskAiChatbotInput,
+) -> Result<Vec<crate::ai_chatbot::AiChatMessageRecord>, AppError> {
+    state.require_session()?;
+    crate::ai_chatbot::validate_scope(&payload.scope)?;
+    let msg_text = payload.message.trim();
+    if msg_text.is_empty() {
+        return Err(AppError::Validation(
+            "A mensagem não pode ficar vazia.".into(),
+        ));
+    }
+
+    let data_dir = app_data_dir(&app)?;
+    let cfg = crate::sync_domain::load_config(&data_dir)?;
+    let token = cfg.gemini_token.ok_or_else(|| {
+        AppError::AiChatbot(
+            "Chave de API do Gemini não configurada. Configure sua chave para usar o Assistente IA."
+                .into(),
+        )
+    })?;
+
+    // 1. Fase SQLite inicial (insere pergunta e extrai contexto)
+    let ctx = {
+        let conn = state.db()?;
+        crate::ai_chatbot::insert_message(
+            &conn,
+            &payload.scope,
+            "user",
+            msg_text,
+            &[],
+            None,
+        )?;
+        crate::ai_chatbot::build_workspace_context(&conn, &payload.scope, msg_text)?
+    }; // Lock do SQLite liberado antes do await da rede!
+
+    // 2. Chamada de rede ao Gemini (fora de qualquer lock de banco)
+    let model = cfg
+        .gemini_model
+        .as_deref()
+        .unwrap_or(crate::sync_domain::DEFAULT_GEMINI_MODEL);
+
+    let (answer_markdown, raw_charts) = crate::ai_chatbot::call_gemini_api(
+        crate::ai_chatbot::GEMINI_API_BASE,
+        &token,
+        model,
+        &ctx,
+        msg_text,
+    )
+    .await?;
+
+    // 3. Fase SQLite final (avalia gráficos contra base local e salva resposta)
+    let history = {
+        let conn = state.db()?;
+        let (evaluated_charts, image_data_url) =
+            crate::ai_chatbot::evaluate_charts_and_infographic(
+                &conn,
+                &payload.scope,
+                raw_charts,
+            );
+
+        crate::ai_chatbot::insert_message(
+            &conn,
+            &payload.scope,
+            "assistant",
+            &answer_markdown,
+            &evaluated_charts,
+            image_data_url.as_deref(),
+        )?;
+
+        crate::ai_chatbot::list_messages_by_scope(&conn, &payload.scope)?
+    };
+
+    Ok(history)
+}
+
+#[tauri::command(async)]
+pub fn ai_clear_messages(
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<(), AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_chatbot::clear_messages_by_scope(&conn, &scope)
+}
+
 // ------------------------------------------- Egressos-Dados Org Auth (SEP-036)
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]

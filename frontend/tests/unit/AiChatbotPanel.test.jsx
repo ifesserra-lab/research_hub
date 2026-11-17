@@ -1,0 +1,215 @@
+/**
+ * @vitest-environment jsdom
+ */
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import React from 'react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+
+const mockApiFetch = vi.fn();
+
+vi.mock('../../src/services/api', () => ({
+  apiFetch: (...args) => mockApiFetch(...args),
+}));
+
+import AiChatbotPanel from '../../src/components/AiChatbotPanel.jsx';
+
+describe('AiChatbotPanel (US2 & US3)', () => {
+  beforeEach(() => {
+    mockApiFetch.mockReset();
+    // Default mock responses
+    mockApiFetch.mockImplementation(async (url, opts = {}) => {
+      if (url === '/gemini/token' && opts.method === undefined) {
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+      }
+      if (url.startsWith('/ai/chat') && opts.method === undefined) {
+        return [];
+      }
+      return null;
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('renders chat interface with token info and scope suggestions', async () => {
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/assistente ia/i)).toBeDefined();
+      expect(screen.getByText(/abcd/i)).toBeDefined();
+    });
+
+    expect(screen.getByPlaceholderText(/faça uma pergunta sobre os dados desta aba/i)).toBeDefined();
+    expect(screen.getByRole('button', { name: /enviar/i })).toBeDefined();
+  });
+
+  it('displays token missing warning when no gemini token is configured', async () => {
+    mockApiFetch.mockImplementation(async (url) => {
+      if (url === '/gemini/token') {
+        return { has_token: false, token_hint: null, model: 'gemini-2.5-flash' };
+      }
+      if (url.startsWith('/ai/chat')) return [];
+      return null;
+    });
+
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/configure sua chave gratuita do google gemini/i)).toBeDefined();
+    });
+  });
+
+  it('sends message to chatbot and renders response with charts and download/pin buttons', async () => {
+    mockApiFetch.mockImplementation(async (url, opts = {}) => {
+      if (url === '/gemini/token') {
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+      }
+      if (url.startsWith('/ai/chat') && opts.method === undefined) {
+        return [];
+      }
+      if (url === '/ai/chat' && opts.method === 'POST') {
+        return [
+          { id: 1, scope: 'horizon-v2', role: 'user', content: 'Quais os projetos por campus?' },
+          {
+            id: 2,
+            scope: 'horizon-v2',
+            role: 'assistant',
+            content: 'Aqui estão os projetos por campus:',
+            charts: [
+              {
+                title: 'Projetos por Campus',
+                subtitle: 'Top Campi',
+                kind: 'bar',
+                entity: 'initiatives',
+                group_by: 'campus',
+                metric: 'count',
+                metric_field: null,
+                filter_spec: { logic: 'and', rules: [] },
+                items: [
+                  { label: 'Serra', count: 42, percentage: 70.0, formatted_value: '42' },
+                  { label: 'Vitória', count: 18, percentage: 30.0, formatted_value: '18' },
+                ],
+              },
+            ],
+            image_data_url: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+          },
+        ];
+      }
+      return null;
+    });
+
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByPlaceholderText(/faça uma pergunta/i)).toBeDefined();
+    });
+
+    const input = screen.getByPlaceholderText(/faça uma pergunta/i);
+    fireEvent.change(input, { target: { value: 'Quais os projetos por campus?' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /enviar/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/aqui estão os projetos por campus/i)).toBeDefined();
+      expect(screen.getByText('Projetos por Campus')).toBeDefined();
+      expect(screen.getByText('Serra')).toBeDefined();
+      expect(screen.getByText(/42 \(70\.0%\)/i)).toBeDefined();
+      expect(screen.getByRole('button', { name: /fixar no dashboard/i })).toBeDefined();
+      expect(screen.getByRole('button', { name: /baixar imagem/i })).toBeDefined();
+    });
+  });
+
+  it('pins chart to dashboard when clicking "Fixar no Dashboard"', async () => {
+    mockApiFetch.mockImplementation(async (url, opts = {}) => {
+      if (url === '/gemini/token') {
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+      }
+      if (url.startsWith('/ai/chat') && opts.method === undefined) {
+        return [
+          {
+            id: 2,
+            scope: 'horizon-v2',
+            role: 'assistant',
+            content: 'Gráfico gerado:',
+            charts: [
+              {
+                title: 'Projetos por Campus',
+                subtitle: null,
+                kind: 'bar',
+                entity: 'initiatives',
+                group_by: 'campus',
+                metric: 'count',
+                metric_field: null,
+                filter_spec: { logic: 'and', rules: [] },
+                items: [{ label: 'Serra', count: 10, percentage: 100.0, formatted_value: '10' }],
+              },
+            ],
+          },
+        ];
+      }
+      if (url === '/custom-charts' && opts.method === 'POST') {
+        return { id: 99, title: 'Projetos por Campus' };
+      }
+      return null;
+    });
+
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /fixar no dashboard/i })).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /fixar no dashboard/i }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/custom-charts', {
+        method: 'POST',
+        body: JSON.stringify({
+          scope: 'horizon-v2',
+          entity: 'initiatives',
+          title: 'Projetos por Campus',
+          group_by: 'campus',
+          metric: 'count',
+          metric_field: null,
+          kind: 'bar',
+          filter_logic: 'and',
+          filters: [],
+        }),
+      });
+      expect(screen.getByText(/fixado no dashboard/i)).toBeDefined();
+    });
+  });
+
+  it('clears chat history when clicking "Limpar Conversa"', async () => {
+    window.confirm = vi.fn().mockReturnValue(true);
+    mockApiFetch.mockImplementation(async (url, opts = {}) => {
+      if (url === '/gemini/token') {
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+      }
+      if (url.startsWith('/ai/chat') && opts.method === undefined) {
+        return [{ id: 1, scope: 'horizon-v2', role: 'user', content: 'Mensagem antiga' }];
+      }
+      if (url.startsWith('/ai/chat') && opts.method === 'DELETE') {
+        return null;
+      }
+      return null;
+    });
+
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByText(/mensagem antiga/i)).toBeDefined();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /limpar conversa/i }));
+
+    expect(window.confirm).toHaveBeenCalled();
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/ai/chat?scope=horizon-v2', {
+        method: 'DELETE',
+      });
+    });
+  });
+});
