@@ -28,6 +28,58 @@ const SCOPE_SUGGESTIONS = {
   ],
 };
 
+export function extractDisplayContent(rawText) {
+  if (!rawText) return '';
+  const trimmed = rawText.trim();
+  if (trimmed.includes('"answer_markdown"') || trimmed.includes('"charts"')) {
+    try {
+      const start = trimmed.indexOf('{');
+      const end = trimmed.lastIndexOf('}');
+      if (start !== -1 && end !== -1 && start < end) {
+        const parsed = JSON.parse(trimmed.slice(start, end + 1));
+        if (parsed && parsed.answer_markdown) {
+          return parsed.answer_markdown;
+        }
+      }
+    } catch {
+      // Fallback regex se o JSON estiver incompleto ou sem chaves externas
+      const match = trimmed.match(/"answer_markdown"\s*:\s*"((?:\\.|[^"\\])*)"/);
+      if (match && match[1]) {
+        try {
+          return JSON.parse(`"${match[1]}"`);
+        } catch {
+          return match[1].replace(/\\n/g, '\n').replace(/\\"/g, '"');
+        }
+      }
+    }
+  }
+  return rawText;
+}
+
+export function extractChartsIfMissing(msg) {
+  if (msg.charts && msg.charts.length > 0) return msg.charts;
+  if (!msg.content || !msg.content.includes('"charts"')) return [];
+  try {
+    const start = msg.content.indexOf('{');
+    const end = msg.content.lastIndexOf('}');
+    if (start !== -1 && end !== -1 && start < end) {
+      const parsed = JSON.parse(msg.content.slice(start, end + 1));
+      if (Array.isArray(parsed?.charts)) {
+        return parsed.charts.map((c) => ({
+          ...c,
+          items: (c.items || []).map((i) => ({
+            label: i.label || i.name || 'Item',
+            count: typeof i.count === 'number' ? i.count : (parseInt(String(i.count || i.value || '0').replace(/\D/g, ''), 10) || 0),
+            percentage: i.percentage || 0,
+            formatted_value: i.formatted_value || `${i.count}`,
+          })),
+        }));
+      }
+    }
+  } catch {}
+  return [];
+}
+
 export default function AiChatbotPanel({
   scope = 'horizon-v2',
   title = '🤖 Assistente IA Gemini',
@@ -804,6 +856,9 @@ export default function AiChatbotPanel({
         ) : (
           messages.map((msg, index) => {
             const isUser = msg.role === 'user';
+            const displayContent = isUser ? msg.content : extractDisplayContent(msg.content);
+            const displayCharts = isUser ? [] : extractChartsIfMissing(msg);
+            const effectiveImage = msg.image_data_url || generatedImages[msg.id || index];
             return (
               <div
                 key={msg.id || index}
@@ -823,17 +878,17 @@ export default function AiChatbotPanel({
                   }`}
                 >
                   {isUser ? (
-                    <p className="text-sm leading-relaxed">{msg.content}</p>
+                    <p className="text-sm leading-relaxed">{displayContent}</p>
                   ) : (
                     <div className="space-y-3">
                       {/* Conteúdo Markdown com tabelas nativas */}
-                      {renderMarkdownText(msg.content)}
+                      {renderMarkdownText(displayContent)}
 
                       {/* Ações da Resposta */}
                       <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70">
                         <button
                           type="button"
-                          onClick={() => handleGenerateMarkdownImage(msg, msg.id || index)}
+                          onClick={() => handleGenerateMarkdownImage({ ...msg, content: displayContent }, msg.id || index)}
                           className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors flex items-center gap-1.5 shadow-xs"
                           title="Gera e baixa uma imagem PNG de alta resolução a partir deste texto e tabelas em Markdown"
                         >
@@ -843,7 +898,7 @@ export default function AiChatbotPanel({
                       </div>
 
                       {/* Imagem / Infográfico Gerado (do backend ou gerada a partir do markdown) */}
-                      {(Boolean(msg.image_data_url) || Boolean(generatedImages[msg.id || index])) && (
+                      {Boolean(effectiveImage) && (
                         <div className="my-3 rounded-xl overflow-hidden border border-slate-200 shadow-sm bg-white">
                           <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-b border-slate-200">
                             <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
@@ -854,7 +909,7 @@ export default function AiChatbotPanel({
                               type="button"
                               onClick={() =>
                                 handleDownloadImage(
-                                  msg.image_data_url || generatedImages[msg.id || index],
+                                  effectiveImage,
                                   'infografico_ifes'
                                 )
                               }
@@ -866,7 +921,7 @@ export default function AiChatbotPanel({
                           </div>
                           <div className="p-3 flex justify-center bg-slate-50/50">
                             <img
-                              src={msg.image_data_url || generatedImages[msg.id || index]}
+                              src={effectiveImage}
                               alt="Imagem ou infográfico gerado pelo Assistente"
                               className="max-w-full h-auto rounded-lg border border-slate-200/80 shadow-xs object-contain"
                             />
@@ -875,9 +930,9 @@ export default function AiChatbotPanel({
                       )}
 
                       {/* Gráficos gerados */}
-                      {msg.charts && msg.charts.length > 0 && (
+                      {displayCharts && displayCharts.length > 0 && (
                         <div className="mt-3 pt-3 border-t border-slate-200 space-y-4">
-                          {msg.charts.map((chart, cIdx) => (
+                          {displayCharts.map((chart, cIdx) => (
                             <div
                               key={cIdx}
                               className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3"

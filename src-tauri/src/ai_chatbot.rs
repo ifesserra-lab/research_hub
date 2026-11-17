@@ -81,9 +81,45 @@ pub struct GeminiStructuredAnswer {
     pub image_prompt: Option<String>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct GeminiChartItemProposal {
+    #[serde(default, alias = "name", alias = "rotulo", alias = "categoria")]
+    pub label: String,
+    #[serde(default, alias = "value", alias = "total", alias = "quantidade", alias = "qtd")]
+    pub count: serde_json::Value,
+    #[serde(default)]
+    pub secondary_value: Option<f64>,
+    #[serde(default)]
+    pub formatted_value: Option<String>,
+    #[serde(default, alias = "percent", alias = "percentual")]
+    pub percentage: Option<f64>,
+}
+
+impl GeminiChartItemProposal {
+    pub fn to_chart_item(&self) -> ChartItem {
+        let count = match &self.count {
+            serde_json::Value::Number(n) => n.as_u64().unwrap_or(0) as usize,
+            serde_json::Value::String(s) => {
+                let clean = s.replace('.', "").replace(',', "").trim().to_string();
+                clean.parse::<usize>().unwrap_or(0)
+            }
+            _ => 0,
+        };
+        ChartItem {
+            label: if self.label.is_empty() { "Item".to_string() } else { self.label.clone() },
+            count,
+            secondary_value: self.secondary_value,
+            formatted_value: self.formatted_value.clone(),
+            percentage: self.percentage.unwrap_or(0.0),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct GeminiChartProposal {
+    #[serde(default)]
     pub title: String,
+    #[serde(default)]
     pub subtitle: Option<String>,
     #[serde(default = "default_chart_kind")]
     pub kind: String,
@@ -93,9 +129,10 @@ pub struct GeminiChartProposal {
     pub group_by: String,
     #[serde(default = "default_metric")]
     pub metric: String,
+    #[serde(default)]
     pub metric_field: Option<String>,
     #[serde(default)]
-    pub items: Vec<ChartItem>,
+    pub items: Vec<GeminiChartItemProposal>,
 }
 
 fn default_chart_kind() -> String {
@@ -551,15 +588,87 @@ async fn parse_gemini_response(
         raw_text.trim()
     };
 
-    let structured: GeminiStructuredAnswer = serde_json::from_str(clean_json).unwrap_or_else(|_| {
-        GeminiStructuredAnswer {
-            answer_markdown: raw_text.to_string(),
-            charts: Vec::new(),
-            image_prompt: None,
+    // Tenta isolar o objeto JSON entre o primeiro '{' e o último '}'
+    let json_candidate = if let (Some(start), Some(end)) = (clean_json.find('{'), clean_json.rfind('}')) {
+        if start <= end {
+            &clean_json[start..=end]
+        } else {
+            clean_json
         }
-    });
+    } else {
+        clean_json
+    };
 
-    Ok((structured.answer_markdown, structured.charts))
+    // 1. Tenta deserializar via serde_json::Value (resiliente contra tipos e campos extras)
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_candidate) {
+        if let Some(obj) = val.as_object() {
+            let answer_markdown = obj
+                .get("answer_markdown")
+                .and_then(|v| v.as_str())
+                .or_else(|| obj.get("answer").and_then(|v| v.as_str()))
+                .or_else(|| obj.get("markdown").and_then(|v| v.as_str()))
+                .or_else(|| obj.get("response").and_then(|v| v.as_str()));
+
+            if let Some(ans) = answer_markdown {
+                let charts: Vec<GeminiChartProposal> = obj
+                    .get("charts")
+                    .and_then(|c| serde_json::from_value(c.clone()).ok())
+                    .unwrap_or_default();
+
+                return Ok((ans.to_string(), charts));
+            }
+        }
+    }
+
+    // 2. Tenta deserializar diretamente para GeminiStructuredAnswer
+    if let Ok(structured) = serde_json::from_str::<GeminiStructuredAnswer>(clean_json) {
+        return Ok((structured.answer_markdown, structured.charts));
+    }
+
+    // 3. Fallback de extração via busca por chaves caso haja erro de sintaxe externa
+    if let Some(start_key) = raw_text.find("\"answer_markdown\"") {
+        let after_key = &raw_text[start_key + 17..];
+        if let Some(colon) = after_key.find(':') {
+            let after_colon = after_key[colon + 1..].trim_start();
+            if after_colon.starts_with('"') {
+                if let Some(end_quote) = find_unescaped_quote(&after_colon[1..]) {
+                    let escaped_str = &after_colon[1..=end_quote];
+                    let unescaped = serde_json::from_str::<String>(&format!("\"{escaped_str}\""))
+                        .unwrap_or_else(|_| escaped_str.replace("\\n", "\n").replace("\\\"", "\""));
+
+                    let charts: Vec<GeminiChartProposal> = if let Some(start_charts) = raw_text.find("\"charts\"") {
+                        let after_ch = &raw_text[start_charts + 8..];
+                        if let (Some(b_start), Some(b_end)) = (after_ch.find('['), after_ch.find(']')) {
+                            let ch_slice = &after_ch[b_start..=b_end];
+                            serde_json::from_str(ch_slice).unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+
+                    return Ok((unescaped, charts));
+                }
+            }
+        }
+    }
+
+    Ok((raw_text.to_string(), Vec::new()))
+}
+
+fn find_unescaped_quote(s: &str) -> Option<usize> {
+    let mut escaped = false;
+    for (i, c) in s.char_indices() {
+        if c == '\\' {
+            escaped = !escaped;
+        } else if c == '"' && !escaped {
+            return Some(i);
+        } else {
+            escaped = false;
+        }
+    }
+    None
 }
 
 pub fn normalize_chart_entity(scope: &str, entity: &str) -> String {
@@ -626,8 +735,9 @@ pub fn evaluate_charts_and_infographic(
         // Fallback: se o cálculo local estiver vazio mas o modelo forneceu itens,
         // preenche os itens com percentuais e valores formatados
         if calculated_items.is_empty() && !chart.items.is_empty() {
-            let total_count: usize = chart.items.iter().map(|i| i.count).sum();
-            calculated_items = chart.items.into_iter().map(|mut it| {
+            let model_items: Vec<ChartItem> = chart.items.iter().map(|it| it.to_chart_item()).collect();
+            let total_count: usize = model_items.iter().map(|i| i.count).sum();
+            calculated_items = model_items.into_iter().map(|mut it| {
                 if it.percentage == 0.0 && total_count > 0 {
                     it.percentage = (it.count as f64 / total_count as f64) * 100.0;
                 }

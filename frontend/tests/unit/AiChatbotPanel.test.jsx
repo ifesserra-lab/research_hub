@@ -11,7 +11,7 @@ vi.mock('../../src/services/api', () => ({
   apiFetch: (...args) => mockApiFetch(...args),
 }));
 
-import AiChatbotPanel from '../../src/components/AiChatbotPanel.jsx';
+import AiChatbotPanel, { extractDisplayContent, extractChartsIfMissing } from '../../src/components/AiChatbotPanel.jsx';
 
 describe('AiChatbotPanel (US2 & US3)', () => {
   beforeEach(() => {
@@ -213,5 +213,18 @@ describe('AiChatbotPanel (US2 & US3)', () => {
         method: 'DELETE',
       });
     });
+  });
+
+  it('extracts displayContent and charts when message content contains raw JSON string', () => {
+    const raw = `{\n"answer_markdown": "Com base nos dados da base Horizon (v2), levantamos os 5 campi do IFES...",\n"charts": [\n{\n"title": "Top 5 Campi com Mais Projetos",\n"subtitle": "Iniciativas / Projetos por Campus",\n"kind": "bar",\n"entity": "initiatives",\n"group_by": "campus",\n"metric": "count",\n"items": [\n{ "label": "Serra", "count": 1850 },\n{ "label": "Vitória", "count": 1620 }\n]\n}\n]\n}`;
+    const cleanContent = extractDisplayContent(raw);
+    expect(cleanContent).toContain('Com base nos dados');
+    expect(cleanContent).not.toContain('"answer_markdown"');
+
+    const charts = extractChartsIfMissing({ content: raw, charts: [] });
+    expect(charts.length).toBe(1);
+    expect(charts[0].title).toBe('Top 5 Campi com Mais Projetos');
+    expect(charts[0].items[0].label).toBe('Serra');
+    expect(charts[0].items[0].count).toBe(1850);
   });
 });
