@@ -227,4 +227,65 @@ describe('AiChatbotPanel (US2 & US3)', () => {
     expect(charts[0].items[0].label).toBe('Serra');
     expect(charts[0].items[0].count).toBe(1850);
   });
+
+  it('renders multiple charts (Graph 1, 2 and 3) with individual infographics and download buttons', async () => {
+    mockApiFetch.mockImplementation(async (url, opts = {}) => {
+      if (url === '/gemini/token') {
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' };
+      }
+      if (url.startsWith('/ai/chat') && opts.method === undefined) {
+        return [
+          {
+            id: 10,
+            scope: 'horizon-v2',
+            role: 'assistant',
+            content: 'Aqui estão os 3 gráficos analíticos solicitados.',
+            image_data_url: 'data:image/svg+xml;base64,PHN2ZyBpZD0ibXVsdGkiPjwvc3ZnPg==',
+            charts: [
+              {
+                title: 'Gráfico 1 - Campi',
+                subtitle: 'Distribuição por campus',
+                kind: 'bar',
+                entity: 'initiatives',
+                items: [{ label: 'Serra', count: 1850, percentage: 50.0 }],
+                image_data_url: 'data:image/svg+xml;base64,PHN2ZyBpZD0iY2hhcnQxIj48L3N2Zz4=',
+              },
+              {
+                title: 'Gráfico 2 - Áreas de Conhecimento',
+                subtitle: 'Distribuição temática',
+                kind: 'donut',
+                entity: 'initiatives',
+                items: [{ label: 'Engenharias', count: 900, percentage: 30.0 }],
+                image_data_url: 'data:image/svg+xml;base64,PHN2ZyBpZD0iY2hhcnQyIj48L3N2Zz4=',
+              },
+              {
+                title: 'Gráfico 3 - Pesquisadores',
+                subtitle: 'Distribuição por bolsa',
+                kind: 'bar',
+                entity: 'researchers',
+                items: [{ label: 'Produtividade PQ', count: 320, percentage: 20.0 }],
+                image_data_url: 'data:image/svg+xml;base64,PHN2ZyBpZD0iY2hhcnQzIj48L3N2Zz4=',
+              },
+            ],
+          },
+        ];
+      }
+      return null;
+    });
+
+    render(<AiChatbotPanel scope="horizon-v2" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('Gráfico 1 - Campi')).toBeDefined();
+      expect(screen.getByText('Gráfico 2 - Áreas de Conhecimento')).toBeDefined();
+      expect(screen.getByText('Gráfico 3 - Pesquisadores')).toBeDefined();
+      expect(screen.getByAltText('Gráfico 1 - Campi')).toBeDefined();
+      expect(screen.getByAltText('Gráfico 2 - Áreas de Conhecimento')).toBeDefined();
+      expect(screen.getByAltText('Gráfico 3 - Pesquisadores')).toBeDefined();
+    });
+
+    const downloadButtons = screen.getAllByRole('button', { name: /baixar imagem/i });
+    // Deve haver o botão do infográfico geral consolidado e 1 botão para cada um dos 3 gráficos
+    expect(downloadButtons.length).toBeGreaterThanOrEqual(4);
+  });
 });

@@ -56,28 +56,147 @@ export function extractDisplayContent(rawText) {
   return rawText;
 }
 
-export function extractChartsIfMissing(msg) {
-  if (msg.charts && msg.charts.length > 0) return msg.charts;
-  if (!msg.content || !msg.content.includes('"charts"')) return [];
-  try {
-    const start = msg.content.indexOf('{');
-    const end = msg.content.lastIndexOf('}');
-    if (start !== -1 && end !== -1 && start < end) {
-      const parsed = JSON.parse(msg.content.slice(start, end + 1));
-      if (Array.isArray(parsed?.charts)) {
-        return parsed.charts.map((c) => ({
-          ...c,
-          items: (c.items || []).map((i) => ({
-            label: i.label || i.name || 'Item',
-            count: typeof i.count === 'number' ? i.count : (parseInt(String(i.count || i.value || '0').replace(/\D/g, ''), 10) || 0),
-            percentage: i.percentage || 0,
-            formatted_value: i.formatted_value || `${i.count}`,
-          })),
-        }));
+export function parseMarkdownBlocks(text) {
+  if (!text) return [];
+  const lines = text.split('\n');
+  const blocks = [];
+  let currentTable = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+
+    if (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.split('|').length > 2) {
+      const cells = trimmed
+        .split('|')
+        .slice(1, -1)
+        .map((c) => c.trim());
+
+      const isSeparator = cells.every((c) => /^[-:\s]+$/.test(c));
+      if (isSeparator) {
+        continue;
+      }
+
+      if (!currentTable) {
+        currentTable = { type: 'table', headers: cells, rows: [] };
+      } else {
+        currentTable.rows.push(cells);
+      }
+    } else {
+      if (currentTable) {
+        blocks.push(currentTable);
+        currentTable = null;
+      }
+      if (trimmed) {
+        blocks.push({ type: 'line', text: trimmed });
       }
     }
-  } catch {}
-  return [];
+  }
+
+  if (currentTable) {
+    blocks.push(currentTable);
+  }
+
+  return blocks;
+}
+
+export function extractChartsIfMissing(msg) {
+  let charts = msg.charts || [];
+
+  const isOnlyUninformed = charts.length > 0 && charts.every(
+    (c) => !c.items || c.items.length === 0 || (c.items.length === 1 && c.items[0].label === 'Não informado')
+  );
+
+  if (charts.length === 0 || isOnlyUninformed) {
+    if (msg.content && msg.content.includes('"charts"')) {
+      try {
+        const start = msg.content.indexOf('{');
+        const end = msg.content.lastIndexOf('}');
+        if (start !== -1 && end !== -1 && start < end) {
+          const parsed = JSON.parse(msg.content.slice(start, end + 1));
+          if (Array.isArray(parsed?.charts) && parsed.charts.length > 0) {
+            const rawCharts = parsed.charts.map((c) => {
+              const rawItems = (c.items || []).map((i) => {
+                const count = typeof i.count === 'number'
+                  ? i.count
+                  : parseInt(String(i.count || i.value || '0').replace(/\D/g, ''), 10) || 0;
+                return {
+                  label: i.label || i.name || 'Item',
+                  count,
+                  percentage: i.percentage || 0,
+                  formatted_value: i.formatted_value || `${count}`,
+                };
+              });
+              const total = rawItems.reduce((acc, it) => acc + (it.count || 0), 0);
+              const items = rawItems.map((it) => ({
+                ...it,
+                percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
+              }));
+              return { ...c, items };
+            });
+            if (rawCharts.some((c) => c.items.length > 0 && c.items[0].label !== 'Não informado')) {
+              charts = rawCharts;
+            }
+          }
+        }
+      } catch {}
+    }
+  }
+
+  const isStillEmptyOrUninformed = charts.length === 0 || charts.every(
+    (c) => !c.items || c.items.length === 0 || (c.items.length === 1 && c.items[0].label === 'Não informado')
+  );
+
+  if (isStillEmptyOrUninformed && msg.content) {
+    const displayContent = extractDisplayContent(msg.content);
+    const tableBlocks = parseMarkdownBlocks(displayContent).filter((b) => b.type === 'table');
+    if (tableBlocks.length > 0) {
+      charts = tableBlocks.map((tbl, tIdx) => {
+        const title = tbl.headers[0] ? `Distribuição por ${tbl.headers[0]}` : `Gráfico Analítico ${tIdx + 1}`;
+        const validRows = tbl.rows.filter((r) => {
+          const first = (r[0] || '').toLowerCase();
+          return !first.includes('total') && r.length >= 2;
+        });
+        const items = validRows.map((r) => {
+          const label = r[0] || 'Item';
+          const numRaw = (r[1] || '').replace(/[^\d.,]/g, '').replace(',', '.');
+          const count = parseFloat(numRaw) || 0;
+          let percentage = 0;
+          if (r[2]) {
+            percentage = parseFloat(r[2].replace(/[^\d.,]/g, '').replace(',', '.')) || 0;
+          }
+          return {
+            label,
+            count: Math.round(count),
+            formatted_value: r[1],
+            percentage,
+          };
+        });
+        const total = items.reduce((acc, it) => acc + it.count, 0);
+        const finalItems = items.map((it) => ({
+          ...it,
+          percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
+        }));
+        return {
+          title: charts[tIdx]?.title || title,
+          subtitle: charts[tIdx]?.subtitle || 'Extraído da Análise Integrada',
+          kind: charts[tIdx]?.kind || 'bar',
+          metric: 'count',
+          items: finalItems,
+        };
+      });
+    }
+  }
+
+  return charts.map((c) => {
+    const rawItems = (c.items || []).filter((it) => it.label !== 'Não informado' || c.items.length === 1);
+    const total = rawItems.reduce((acc, it) => acc + (it.count || 0), 0);
+    const items = rawItems.map((it) => ({
+      ...it,
+      percentage: it.percentage || (total > 0 ? (it.count / total) * 100 : 0),
+    }));
+    return { ...c, items };
+  });
 }
 
 export default function AiChatbotPanel({
@@ -246,7 +365,8 @@ export default function AiChatbotPanel({
     const ctx = canvas.getContext('2d');
     const width = 800;
     const items = chart.items || [];
-    const height = Math.max(340 + items.length * 40, 480);
+    const isPie = chart.kind === 'pie' || chart.kind === 'donut';
+    const height = isPie ? 460 : Math.max(340 + items.length * 40, 480);
     canvas.width = width * 2;
     canvas.height = height * 2;
     ctx.scale(2, 2);
@@ -267,32 +387,74 @@ export default function AiChatbotPanel({
     ctx.font = '13px sans-serif';
     ctx.fillText(chart.subtitle || 'ResearchHub Analytics - IFES Serra', 40, 64);
 
-    // Barras
-    const maxVal = Math.max(...items.map((i) => i.count || 0), 1);
     const colors = ['#2563eb', '#3b82f6', '#60a5fa', '#0ea5e9', '#06b6d4', '#10b981', '#8b5cf6'];
 
-    items.slice(0, 10).forEach((item, idx) => {
-      const y = 110 + idx * 42;
-      ctx.fillStyle = '#334155';
-      ctx.font = '500 13px sans-serif';
-      const label = item.label.length > 26 ? item.label.slice(0, 24) + '…' : item.label;
-      ctx.fillText(label, 40, y + 16);
+    if (isPie) {
+      const total = items.reduce((acc, i) => acc + (i.count || 0), 0) || 1;
+      let startAngle = -Math.PI / 2;
+      const centerX = 160;
+      const centerY = 240;
+      const radius = 95;
 
-      const barWidth = Math.max(((item.count || 0) / maxVal) * 360, 12);
-      ctx.fillStyle = colors[idx % colors.length];
-      ctx.beginPath();
-      if (typeof ctx.roundRect === 'function') {
-        ctx.roundRect(240, y, barWidth, 22, 4);
-      } else {
-        ctx.rect(240, y, barWidth, 22);
+      items.forEach((item, idx) => {
+        const sliceAngle = ((item.count || 0) / total) * 2 * Math.PI;
+        ctx.fillStyle = colors[idx % colors.length];
+        ctx.beginPath();
+        ctx.moveTo(centerX, centerY);
+        ctx.arc(centerX, centerY, radius, startAngle, startAngle + sliceAngle);
+        ctx.closePath();
+        ctx.fill();
+        startAngle += sliceAngle;
+      });
+
+      if (chart.kind === 'donut') {
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(centerX, centerY, 45, 0, 2 * Math.PI);
+        ctx.fill();
       }
-      ctx.fill();
 
-      ctx.fillStyle = '#0f172a';
-      ctx.font = 'bold 12px sans-serif';
-      const valText = item.formatted_value || `${item.count} (${(item.percentage || 0).toFixed(1)}%)`;
-      ctx.fillText(valText, 250 + barWidth, y + 16);
-    });
+      // Legenda
+      items.forEach((item, idx) => {
+        const y = 140 + idx * 36;
+        ctx.fillStyle = colors[idx % colors.length];
+        ctx.fillRect(320, y + 2, 14, 14);
+
+        ctx.fillStyle = '#334155';
+        ctx.font = '500 13px sans-serif';
+        const label = item.label.length > 28 ? item.label.slice(0, 26) + '…' : item.label;
+        ctx.fillText(label, 345, y + 14);
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 12px sans-serif';
+        const valText = item.formatted_value || `${item.count} (${(item.percentage || 0).toFixed(1)}%)`;
+        ctx.fillText(valText, 560, y + 14);
+      });
+    } else {
+      const maxVal = Math.max(...items.map((i) => i.count || 0), 1);
+      items.slice(0, 10).forEach((item, idx) => {
+        const y = 110 + idx * 42;
+        ctx.fillStyle = '#334155';
+        ctx.font = '500 13px sans-serif';
+        const label = item.label.length > 26 ? item.label.slice(0, 24) + '…' : item.label;
+        ctx.fillText(label, 40, y + 16);
+
+        const barWidth = Math.max(((item.count || 0) / maxVal) * 360, 12);
+        ctx.fillStyle = colors[idx % colors.length];
+        ctx.beginPath();
+        if (typeof ctx.roundRect === 'function') {
+          ctx.roundRect(240, y, barWidth, 22, 4);
+        } else {
+          ctx.rect(240, y, barWidth, 22);
+        }
+        ctx.fill();
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 12px sans-serif';
+        const valText = item.formatted_value || `${item.count} (${(item.percentage || 0).toFixed(1)}%)`;
+        ctx.fillText(valText, 250 + barWidth, y + 16);
+      });
+    }
 
     // Rodapé
     ctx.strokeStyle = '#f1f5f9';
@@ -614,50 +776,6 @@ export default function AiChatbotPanel({
     downloadCanvasAsPng(canvas, filename);
   }
 
-  function parseMarkdownBlocks(text) {
-    if (!text) return [];
-    const lines = text.split('\n');
-    const blocks = [];
-    let currentTable = null;
-
-    for (let i = 0; i < lines.length; i++) {
-      const rawLine = lines[i];
-      const trimmed = rawLine.trim();
-
-      if (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.split('|').length > 2) {
-        const cells = trimmed
-          .split('|')
-          .slice(1, -1)
-          .map((c) => c.trim());
-
-        const isSeparator = cells.every((c) => /^[-:\s]+$/.test(c));
-        if (isSeparator) {
-          continue;
-        }
-
-        if (!currentTable) {
-          currentTable = { type: 'table', headers: cells, rows: [] };
-        } else {
-          currentTable.rows.push(cells);
-        }
-      } else {
-        if (currentTable) {
-          blocks.push(currentTable);
-          currentTable = null;
-        }
-        if (trimmed) {
-          blocks.push({ type: 'line', text: trimmed });
-        }
-      }
-    }
-
-    if (currentTable) {
-      blocks.push(currentTable);
-    }
-
-    return blocks;
-  }
-
   function renderInlineFormatted(text) {
     if (!text) return null;
     const imgMatch = text.match(/^!\[(.*?)\]\((.*?)\)$/);
@@ -949,6 +1067,17 @@ export default function AiChatbotPanel({
                                 </span>
                               </div>
 
+                              {/* Infográfico Individual Gerado para este Gráfico */}
+                              {chart.image_data_url && (
+                                <div className="mt-2 rounded-lg overflow-hidden border border-slate-200 bg-slate-50/50 p-2 flex justify-center">
+                                  <img
+                                    src={chart.image_data_url}
+                                    alt={chart.title || `Infográfico do Gráfico ${cIdx + 1}`}
+                                    className="max-h-72 w-full object-contain rounded border border-slate-200/60 shadow-xs"
+                                  />
+                                </div>
+                              )}
+
                               {/* Renderização visual dos itens do gráfico */}
                               <div className="space-y-2 pt-1">
                                 {chart.items && chart.items.map((item, iIdx) => (
@@ -973,8 +1102,13 @@ export default function AiChatbotPanel({
                               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
                                 <button
                                   type="button"
-                                  onClick={() => handleDownloadPng(chart, msg.image_data_url)}
-                                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center gap-1"
+                                  onClick={() =>
+                                    handleDownloadImage(
+                                      chart.image_data_url || chart,
+                                      `${(chart.title || 'grafico').toLowerCase().replace(/[^a-z0-9]/g, '_')}_${cIdx + 1}`
+                                    )
+                                  }
+                                  className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors flex items-center gap-1 shadow-xs"
                                 >
                                   <span>🖼️</span>
                                   <span>Baixar Imagem (PNG)</span>

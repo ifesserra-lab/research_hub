@@ -41,6 +41,8 @@ pub struct GeneratedChartPayload {
     pub filter_spec: FilterSpec,
     #[serde(default)]
     pub items: Vec<ChartItem>,
+    #[serde(default)]
+    pub image_data_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -377,12 +379,14 @@ pub fn generate_svg_infographic(
         "#2563eb", "#3b82f6", "#60a5fa", "#0ea5e9", "#06b6d4", "#10b981", "#8b5cf6",
     ];
 
-    for (idx, item) in items.iter().take(6).enumerate() {
-        let y = 130 + idx * 46;
+    let count = items.len().min(8);
+
+    for (idx, item) in items.iter().take(8).enumerate() {
+        let y = 100 + idx * 42;
         let color = colors[idx % colors.len()];
-        let width = ((item.count as f64 / max_count as f64) * 360.0).max(12.0) as usize;
-        let label = if item.label.len() > 24 {
-            format!("{}…", &item.label[..22])
+        let width = ((item.count as f64 / max_count as f64) * 350.0).max(12.0) as usize;
+        let label = if item.label.len() > 26 {
+            format!("{}…", &item.label[..24])
         } else {
             item.label.clone()
         };
@@ -392,34 +396,126 @@ pub fn generate_svg_infographic(
             .unwrap_or_else(|| item.count.to_string());
 
         bars.push_str(&format!(
-            r##"<text x="40" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
-            <rect x="230" y="{}" width="{}" height="22" rx="4" fill="{}" />
+            r##"<text x="36" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
+            <rect x="230" y="{}" width="{}" height="20" rx="4" fill="{}" />
             <text x="{}" y="{}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
-            y + 16,
+            y + 15,
             html_escape(&label),
             y,
             width,
             color,
-            240 + width,
-            y + 16,
+            242 + width,
+            y + 15,
             val_text,
             item.percentage
         ));
     }
 
+    let total_height = (120 + count * 42 + 48).max(300);
     let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="440" viewBox="0 0 760 440" style="background:#ffffff;border-radius:12px;">
-        <rect width="760" height="440" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="{}" viewBox="0 0 760 {}" style="background:#ffffff;border-radius:12px;">
+        <rect width="760" height="{}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
         <rect x="0" y="0" width="760" height="74" rx="12" fill="#f8fafc" />
-        <text x="36" y="38" font-family="sans-serif" font-size="18" font-weight="bold" fill="#0f172a">{}</text>
-        <text x="36" y="60" font-family="sans-serif" font-size="12" fill="#64748b">{}</text>
+        <text x="36" y="36" font-family="sans-serif" font-size="18" font-weight="bold" fill="#0f172a">{}</text>
+        <text x="36" y="58" font-family="sans-serif" font-size="12" fill="#64748b">{}</text>
         {}
-        <line x1="36" y1="400" x2="724" y2="400" stroke="#f1f5f9" stroke-width="1"/>
-        <text x="36" y="422" font-family="sans-serif" font-size="11" fill="#94a3b8">Portal do Professor IFES Serra • ResearchHub Gemini AI</text>
+        <line x1="36" y1="{}" x2="724" y2="{}" stroke="#f1f5f9" stroke-width="1"/>
+        <text x="36" y="{}" font-family="sans-serif" font-size="11" fill="#94a3b8">Portal do Professor IFES Serra • ResearchHub Gemini AI</text>
         </svg>"##,
+        total_height,
+        total_height,
+        total_height,
         html_escape(title),
         html_escape(sub),
-        bars
+        bars,
+        total_height - 32,
+        total_height - 32,
+        total_height - 14
+    );
+
+    let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
+    format!("data:image/svg+xml;base64,{b64}")
+}
+
+/// Gera um infográfico consolidado contendo múltiplos gráficos (2 ou 3) em um painel unificado.
+pub fn generate_multi_chart_infographic(charts: &[GeneratedChartPayload]) -> String {
+    use base64::Engine;
+    let colors = [
+        "#2563eb", "#3b82f6", "#60a5fa", "#0ea5e9", "#06b6d4", "#10b981", "#8b5cf6",
+    ];
+
+    let mut sections_svg = String::new();
+    let mut current_y = 86;
+
+    for (c_idx, chart) in charts.iter().take(3).enumerate() {
+        let max_count = chart.items.iter().map(|i| i.count).max().unwrap_or(1).max(1);
+        let sub = chart.subtitle.as_deref().unwrap_or("");
+
+        sections_svg.push_str(&format!(
+            r##"<rect x="24" y="{}" width="792" height="28" rx="6" fill="#f1f5f9" />
+            <text x="36" y="{}" font-family="sans-serif" font-size="13" font-weight="bold" fill="#0f172a">📊 {}. {}</text>
+            <text x="790" y="{}" text-anchor="end" font-family="sans-serif" font-size="11" fill="#64748b">{}</text>"##,
+            current_y,
+            current_y + 19,
+            c_idx + 1,
+            html_escape(&chart.title),
+            current_y + 19,
+            html_escape(sub)
+        ));
+        current_y += 36;
+
+        for (i_idx, item) in chart.items.iter().take(5).enumerate() {
+            let y = current_y + i_idx * 30;
+            let color = colors[(c_idx * 2 + i_idx) % colors.len()];
+            let width = ((item.count as f64 / max_count as f64) * 350.0).max(10.0) as usize;
+            let label = if item.label.len() > 25 {
+                format!("{}…", &item.label[..23])
+            } else {
+                item.label.clone()
+            };
+            let val_text = item
+                .formatted_value
+                .clone()
+                .unwrap_or_else(|| item.count.to_string());
+
+            sections_svg.push_str(&format!(
+                r##"<text x="36" y="{}" font-family="sans-serif" font-size="12" font-weight="500" fill="#334155">{}</text>
+                <rect x="240" y="{}" width="{}" height="18" rx="4" fill="{}" />
+                <text x="{}" y="{}" font-family="sans-serif" font-size="11" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
+                y + 14,
+                html_escape(&label),
+                y,
+                width,
+                color,
+                248 + width,
+                y + 14,
+                val_text,
+                item.percentage
+            ));
+        }
+
+        let items_len = chart.items.len().min(5);
+        current_y += items_len * 30 + 16;
+    }
+
+    let total_height = current_y + 44;
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="840" height="{}" viewBox="0 0 840 {}" style="background:#ffffff;border-radius:12px;">
+        <rect width="840" height="{}" rx="12" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+        <rect x="0" y="0" width="840" height="66" rx="12" fill="#f8fafc" />
+        <text x="36" y="34" font-family="sans-serif" font-size="16" font-weight="bold" fill="#0f172a">Painel Analítico de Indicadores • ResearchHub</text>
+        <text x="36" y="52" font-family="sans-serif" font-size="12" fill="#64748b">Análise comparativa integrada com dados do IFES Serra</text>
+        {}
+        <line x1="24" y1="{}" x2="816" y2="{}" stroke="#f1f5f9" stroke-width="1"/>
+        <text x="36" y="{}" font-family="sans-serif" font-size="11" fill="#94a3b8">Portal do Professor IFES Serra • Gerado por Gemini IA</text>
+        </svg>"##,
+        total_height,
+        total_height,
+        total_height,
+        sections_svg,
+        total_height - 30,
+        total_height - 30,
+        total_height - 12
     );
 
     let b64 = base64::engine::general_purpose::STANDARD.encode(svg.as_bytes());
@@ -812,30 +908,73 @@ pub fn evaluate_charts_and_infographic(
             created_at: String::new(),
         };
 
-        let mut calculated_items = match crate::analytics::compute_custom_chart_section(
-            conn,
-            &fake_cfg,
-            &FilterSpec::default(),
-        ) {
-            Ok(sec) if !sec.items.is_empty() => sec.items,
-            _ => Vec::new(),
+        // 1. Prioriza os itens formulados pelo modelo no JSON (já que foram calculados sob medida para a pergunta)
+        let mut calculated_items = if !chart.items.is_empty() {
+            let model_items: Vec<ChartItem> = chart
+                .items
+                .iter()
+                .map(|it| it.to_chart_item())
+                .filter(|it| !it.label.trim().is_empty())
+                .collect();
+            let total_count: usize = model_items.iter().map(|i| i.count).sum();
+            model_items
+                .into_iter()
+                .map(|mut it| {
+                    if it.percentage == 0.0 && total_count > 0 {
+                        it.percentage = (it.count as f64 / total_count as f64) * 100.0;
+                    }
+                    if it.formatted_value.is_none() {
+                        it.formatted_value = Some(format!("{}", it.count));
+                    }
+                    it
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
 
-        // Fallback: se o cálculo local estiver vazio mas o modelo forneceu itens,
-        // preenche os itens com percentuais e valores formatados
-        if calculated_items.is_empty() && !chart.items.is_empty() {
-            let model_items: Vec<ChartItem> = chart.items.iter().map(|it| it.to_chart_item()).collect();
-            let total_count: usize = model_items.iter().map(|i| i.count).sum();
-            calculated_items = model_items.into_iter().map(|mut it| {
-                if it.percentage == 0.0 && total_count > 0 {
-                    it.percentage = (it.count as f64 / total_count as f64) * 100.0;
-                }
-                if it.formatted_value.is_none() {
-                    it.formatted_value = Some(format!("{}", it.count));
-                }
-                it
-            }).collect();
+        // 2. Se o modelo não enviou itens, consulta o SQLite local
+        if calculated_items.is_empty() {
+            if let Ok(sec) = crate::analytics::compute_custom_chart_section(
+                conn,
+                &fake_cfg,
+                &FilterSpec::default(),
+            ) {
+                let has_real = sec.items.iter().any(|i| i.label != "Não informado");
+                let filtered: Vec<ChartItem> = if has_real {
+                    sec.items
+                        .into_iter()
+                        .filter(|i| i.label != "Não informado")
+                        .collect()
+                } else {
+                    sec.items
+                };
+                let total: usize = filtered.iter().map(|i| i.count).sum();
+                calculated_items = filtered
+                    .into_iter()
+                    .map(|mut it| {
+                        if total > 0 {
+                            it.percentage = (it.count as f64 / total as f64) * 100.0;
+                        }
+                        if it.formatted_value.is_none() {
+                            it.formatted_value = Some(format!("{}", it.count));
+                        }
+                        it
+                    })
+                    .collect();
+            }
         }
+
+        // 3. Gera infográfico SVG individual em alta resolução para CADA gráfico (Gráfico 1, 2, 3...)
+        let chart_image = if !calculated_items.is_empty() {
+            Some(generate_svg_infographic(
+                &chart.title,
+                chart.subtitle.as_deref(),
+                &calculated_items,
+            ))
+        } else {
+            None
+        };
 
         evaluated_charts.push(GeneratedChartPayload {
             title: chart.title,
@@ -847,84 +986,93 @@ pub fn evaluate_charts_and_infographic(
             metric_field: chart.metric_field,
             filter_spec: FilterSpec::default(),
             items: calculated_items,
+            image_data_url: chart_image,
         });
     }
 
-    let image_data_url = if let Some(c) = evaluated_charts.first().filter(|c| !c.items.is_empty()) {
-        Some(generate_svg_infographic(
-            &c.title,
-            c.subtitle.as_deref(),
-            &c.items,
-        ))
-    } else {
-        // Fallback: se não houver gráficos especificados ou válidos, gera infográfico geral da aba
-        let fallback_items = match scope {
-            "horizon-v2" => {
-                let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
-                let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
-                let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
-                let fell_count: i64 = conn.query_row("SELECT COUNT(*) FROM fellowships", [], |r| r.get(0)).unwrap_or(0);
-                vec![
-                    ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Bolsas".into(), count: fell_count as usize, secondary_value: None, formatted_value: Some(fell_count.to_string()), percentage: 0.0 },
-                ]
-            }
-            "horizon" => {
-                let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
-                let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
-                let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
-                vec![
-                    ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
-                ]
-            }
-            "src" => {
-                let acoes: i64 = conn.query_row("SELECT COUNT(*) FROM src_acoes", [], |r| r.get(0)).unwrap_or(0);
-                let parts: i64 = conn.query_row("SELECT COUNT(*) FROM src_participacoes", [], |r| r.get(0)).unwrap_or(0);
-                vec![
-                    ChartItem { label: "Ações de Extensão".into(), count: acoes as usize, secondary_value: None, formatted_value: Some(acoes.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Participações".into(), count: parts as usize, secondary_value: None, formatted_value: Some(parts.to_string()), percentage: 0.0 },
-                ]
-            }
-            "egressos" => {
-                let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_files", [], |r| r.get(0)).unwrap_or(0);
-                let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_rows", [], |r| r.get(0)).unwrap_or(0);
-                vec![
-                    ChartItem { label: "Arquivos de Egressos".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Linhas Processadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
-                ]
-            }
-            "egressos-dados" => {
-                let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_files", [], |r| r.get(0)).unwrap_or(0);
-                let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_rows", [], |r| r.get(0)).unwrap_or(0);
-                vec![
-                    ChartItem { label: "Tabelas Canônicas".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
-                    ChartItem { label: "Linhas Analisadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
-                ]
-            }
-            _ => Vec::new(),
-        };
-
-        if !fallback_items.is_empty() {
-            let total: usize = fallback_items.iter().map(|i| i.count).sum();
-            let items: Vec<ChartItem> = fallback_items.into_iter().map(|mut it| {
-                if total > 0 { it.percentage = (it.count as f64 / total as f64) * 100.0; }
-                it
-            }).collect();
-            Some(generate_svg_infographic(
-                &format!("Visão Geral dos Dados - {scope}"),
-                Some("Indicadores Quantitativos da Base Local"),
-                &items,
-            ))
-        } else {
-            None
-        }
+    // 4. Infográfico consolidado da mensagem:
+    // - Se 0 gráficos: infográfico geral da aba ativa
+    // - Se 1 gráfico: o infográfico próprio do gráfico 1
+    // - Se 2 ou mais gráficos: painel executivo com TODOS os gráficos gerados!
+    let image_data_url = match evaluated_charts.len() {
+        0 => generate_tab_fallback_infographic(conn, scope),
+        1 => evaluated_charts[0].image_data_url.clone(),
+        _ => Some(generate_multi_chart_infographic(&evaluated_charts)),
     };
 
     (evaluated_charts, image_data_url)
+}
+
+fn generate_tab_fallback_infographic(conn: &Connection, scope: &str) -> Option<String> {
+    let fallback_items = match scope {
+        "horizon-v2" => {
+            let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
+            let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
+            let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
+            let fell_count: i64 = conn.query_row("SELECT COUNT(*) FROM fellowships", [], |r| r.get(0)).unwrap_or(0);
+            vec![
+                ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
+                ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
+                ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
+                ChartItem { label: "Bolsas".into(), count: fell_count as usize, secondary_value: None, formatted_value: Some(fell_count.to_string()), percentage: 0.0 },
+            ]
+        }
+        "horizon" => {
+            let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
+            let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
+            let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
+            vec![
+                ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
+                ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
+                ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
+            ]
+        }
+        "src" => {
+            let acoes: i64 = conn.query_row("SELECT COUNT(*) FROM src_acoes", [], |r| r.get(0)).unwrap_or(0);
+            let parts: i64 = conn.query_row("SELECT COUNT(*) FROM src_participacoes", [], |r| r.get(0)).unwrap_or(0);
+            vec![
+                ChartItem { label: "Ações de Extensão".into(), count: acoes as usize, secondary_value: None, formatted_value: Some(acoes.to_string()), percentage: 0.0 },
+                ChartItem { label: "Participações".into(), count: parts as usize, secondary_value: None, formatted_value: Some(parts.to_string()), percentage: 0.0 },
+            ]
+        }
+        "egressos" => {
+            let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_files", [], |r| r.get(0)).unwrap_or(0);
+            let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_rows", [], |r| r.get(0)).unwrap_or(0);
+            vec![
+                ChartItem { label: "Arquivos de Egressos".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
+                ChartItem { label: "Linhas Processadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
+            ]
+        }
+        "egressos-dados" => {
+            let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_files", [], |r| r.get(0)).unwrap_or(0);
+            let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_rows", [], |r| r.get(0)).unwrap_or(0);
+            vec![
+                ChartItem { label: "Tabelas Canônicas".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
+                ChartItem { label: "Linhas Analisadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
+            ]
+        }
+        _ => Vec::new(),
+    };
+
+    if !fallback_items.is_empty() {
+        let total: usize = fallback_items.iter().map(|i| i.count).sum();
+        let items: Vec<ChartItem> = fallback_items
+            .into_iter()
+            .map(|mut it| {
+                if total > 0 {
+                    it.percentage = (it.count as f64 / total as f64) * 100.0;
+                }
+                it
+            })
+            .collect();
+        Some(generate_svg_infographic(
+            &format!("Visão Geral dos Dados - {scope}"),
+            Some("Indicadores Quantitativos da Base Local"),
+            &items,
+        ))
+    } else {
+        None
+    }
 }
 
 /// Envia uma pergunta ao Chatbot Gemini com o contexto analítico da aba ativa,
@@ -1202,6 +1350,7 @@ mod tests {
                 formatted_value: None,
                 percentage: 100.0,
             }],
+            image_data_url: None,
         };
 
         let assistant_msg = insert_message(
@@ -1490,5 +1639,86 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[1].role, "assistant");
         assert!(history[1].content.contains("Resposta obtida com sucesso via modelo de fallback."));
+    }
+
+    #[test]
+    fn evaluate_charts_multiplos_e_infograficos_gerados_com_sucesso() {
+        let conn = open_in_memory().unwrap();
+
+        let proposals = vec![
+            GeminiChartProposal {
+                title: "Pesquisadores por Faixa de Artigos".into(),
+                subtitle: Some("Campus Serra".into()),
+                kind: "pie".into(),
+                entity: "researchers".into(),
+                group_by: "faixa".into(),
+                metric: "count".into(),
+                metric_field: None,
+                items: vec![
+                    GeminiChartItemProposal {
+                        label: "Até 4 Artigos".into(),
+                        count: serde_json::json!(1124),
+                        secondary_value: None,
+                        formatted_value: None,
+                        percentage: None,
+                    },
+                    GeminiChartItemProposal {
+                        label: "Mais de 4 Artigos".into(),
+                        count: serde_json::json!(305),
+                        secondary_value: None,
+                        formatted_value: None,
+                        percentage: None,
+                    },
+                ],
+            },
+            GeminiChartProposal {
+                title: "Top Campi em Iniciativas".into(),
+                subtitle: Some("Projetos IFES".into()),
+                kind: "bar".into(),
+                entity: "initiatives".into(),
+                group_by: "campus".into(),
+                metric: "count".into(),
+                metric_field: None,
+                items: vec![
+                    GeminiChartItemProposal {
+                        label: "Serra".into(),
+                        count: serde_json::json!(64),
+                        secondary_value: None,
+                        formatted_value: None,
+                        percentage: None,
+                    },
+                    GeminiChartItemProposal {
+                        label: "Presidente Kennedy".into(),
+                        count: serde_json::json!(5),
+                        secondary_value: None,
+                        formatted_value: None,
+                        percentage: None,
+                    },
+                ],
+            },
+        ];
+
+        let (charts, msg_img) = evaluate_charts_and_infographic(&conn, "horizon-v2", proposals);
+
+        assert_eq!(charts.len(), 2);
+
+        // Gráfico 1: Não deve ser distorcido com "Não informado: 100%"
+        assert_eq!(charts[0].items.len(), 2);
+        assert_eq!(charts[0].items[0].label, "Até 4 Artigos");
+        assert_eq!(charts[0].items[0].count, 1124);
+        assert!((charts[0].items[0].percentage - 78.6).abs() < 0.2);
+        assert!(charts[0].image_data_url.is_some());
+
+        // Gráfico 2: Deve possuir seus próprios itens e infográfico
+        assert_eq!(charts[1].items.len(), 2);
+        assert_eq!(charts[1].items[0].label, "Serra");
+        assert_eq!(charts[1].items[0].count, 64);
+        assert!((charts[1].items[0].percentage - 92.75).abs() < 0.2);
+        assert!(charts[1].image_data_url.is_some());
+
+        // Infográfico consolidado da mensagem
+        assert!(msg_img.is_some());
+        let img_str = msg_img.unwrap();
+        assert!(img_str.starts_with("data:image/svg+xml;base64,"));
     }
 }
