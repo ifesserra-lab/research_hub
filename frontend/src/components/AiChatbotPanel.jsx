@@ -312,6 +312,111 @@ export function extractChartsIfMissing(msg) {
   });
 }
 
+export function isCircularChart(chart) {
+  if (!chart) return false;
+  const k = (chart.kind || '').toLowerCase();
+  const t = (chart.title || '').toLowerCase();
+  const s = (chart.subtitle || '').toLowerCase();
+  return (
+    k.includes('pie') ||
+    k.includes('donut') ||
+    k.includes('doughnut') ||
+    k.includes('pizza') ||
+    k.includes('rosca') ||
+    k.includes('roda') ||
+    k.includes('circular') ||
+    t.includes('rosca') ||
+    t.includes('doughnut') ||
+    t.includes('donut') ||
+    t.includes('pizza') ||
+    t.includes('roda') ||
+    s.includes('rosca') ||
+    s.includes('doughnut') ||
+    s.includes('donut')
+  );
+}
+
+export function renderDonutOrPieSvg(chart) {
+  const items = chart.items || [];
+  const k = (chart.kind || '').toLowerCase();
+  const t = (chart.title || '').toLowerCase();
+  const isDonut = !k.includes('pie') && !t.includes('pie') && !k.includes('pizza');
+  const total = items.reduce((acc, i) => acc + (i.count || 0), 0) || 1;
+  const colors = [
+    '#2563eb', '#3b82f6', '#60a5fa', '#0ea5e9', '#06b6d4', '#10b981', '#8b5cf6', '#f59e0b',
+  ];
+
+  const cx = 110;
+  const cy = 110;
+  const r = 90;
+  const innerR = 48;
+
+  let currentAngle = -Math.PI / 2;
+  const slices = items.map((item, idx) => {
+    const fraction = (item.count || 0) / total;
+    const sliceAngle = fraction * 2 * Math.PI;
+    const endAngle = currentAngle + sliceAngle;
+
+    const x1 = cx + r * Math.cos(currentAngle);
+    const y1 = cy + r * Math.sin(currentAngle);
+    const x2 = cx + r * Math.cos(endAngle);
+    const y2 = cy + r * Math.sin(endAngle);
+    const largeArc = sliceAngle > Math.PI ? 1 : 0;
+    const color = colors[idx % colors.length];
+
+    const d = `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+    currentAngle = endAngle;
+
+    return (
+      <path
+        key={idx}
+        d={d}
+        fill={color}
+        stroke="#ffffff"
+        strokeWidth="2"
+      />
+    );
+  });
+
+  return (
+    <div className="flex flex-col sm:flex-row items-center gap-5 py-3 px-4 bg-slate-50/80 rounded-xl border border-slate-200">
+      <div className="relative flex-shrink-0 w-[220px] h-[220px]">
+        <svg viewBox="0 0 220 220" className="w-full h-full filter drop-shadow-xs">
+          {slices}
+          {isDonut && (
+            <>
+              <circle cx={cx} cy={cy} r={innerR} fill="#ffffff" />
+              <text x={cx} y={cy - 2} textAnchor="middle" fill="#0f172a" style={{ fontSize: '15px', fontWeight: 'bold' }}>
+                {total.toLocaleString('pt-BR')}
+              </text>
+              <text x={cx} y={cy + 14} textAnchor="middle" fill="#64748b" style={{ fontSize: '10px' }}>
+                total
+              </text>
+            </>
+          )}
+        </svg>
+      </div>
+
+      <div className="flex-1 w-full space-y-2">
+        {items.map((item, idx) => {
+          const color = colors[idx % colors.length];
+          return (
+            <div key={idx} className="flex items-center justify-between text-xs gap-2">
+              <div className="flex items-center gap-2 truncate">
+                <span className="w-3 h-3 rounded-xs flex-shrink-0" style={{ backgroundColor: color }} />
+                <span className="font-medium text-slate-700 truncate" title={item.label}>{item.label}</span>
+              </div>
+              <span className="font-semibold text-slate-900 flex-shrink-0">
+                {item.formatted_value || item.count} ({item.percentage?.toFixed(1)}%)
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function AiChatbotPanel({
   scope = 'horizon-v2',
   title = '🤖 Assistente IA Gemini',
@@ -1192,25 +1297,29 @@ export default function AiChatbotPanel({
                                 </div>
                               )}
 
-                              {/* Renderização visual dos itens do gráfico */}
-                              <div className="space-y-2 pt-1">
-                                {chart.items && chart.items.map((item, iIdx) => (
-                                  <div key={iIdx} className="space-y-1">
-                                    <div className="flex justify-between text-xs">
-                                      <span className="font-medium text-slate-700">{item.label}</span>
-                                      <span className="font-semibold text-slate-900">
-                                        {item.formatted_value || item.count} ({item.percentage?.toFixed(1)}%)
-                                      </span>
+                              {/* Renderização visual dos itens do gráfico (Rosca / Donut / Pizza ou Barras) */}
+                              {isCircularChart(chart) ? (
+                                renderDonutOrPieSvg(chart)
+                              ) : (
+                                <div className="space-y-2 pt-1">
+                                  {chart.items && chart.items.map((item, iIdx) => (
+                                    <div key={iIdx} className="space-y-1">
+                                      <div className="flex justify-between text-xs">
+                                        <span className="font-medium text-slate-700">{item.label}</span>
+                                        <span className="font-semibold text-slate-900">
+                                          {item.formatted_value || item.count} ({item.percentage?.toFixed(1)}%)
+                                        </span>
+                                      </div>
+                                      <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
+                                        <div
+                                          className="bg-blue-600 h-2 rounded-full transition-all duration-500"
+                                          style={{ width: `${Math.min(item.percentage || 0, 100)}%` }}
+                                        />
+                                      </div>
                                     </div>
-                                    <div className="w-full bg-slate-100 rounded-full h-2 overflow-hidden">
-                                      <div
-                                        className="bg-blue-600 h-2 rounded-full transition-all duration-500"
-                                        style={{ width: `${Math.min(item.percentage || 0, 100)}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
+                                  ))}
+                                </div>
+                              )}
 
                               {/* Ações do Gráfico */}
                               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">

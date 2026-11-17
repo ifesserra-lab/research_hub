@@ -388,54 +388,145 @@ pub fn build_workspace_context(
     Ok(ctx)
 }
 
-/// Gera imagem vetorial SVG de infográfico embutida como Data URL base64.
+/// Gera imagem vetorial SVG de infográfico embutida como Data URL base64,
+/// com suporte nativo tanto para barras horizontais quanto para gráficos circulares em rosca (donut / pie).
 pub fn generate_svg_infographic(
     title: &str,
     subtitle: Option<&str>,
     items: &[ChartItem],
+    kind: &str,
 ) -> String {
     use base64::Engine;
     let sub = subtitle.unwrap_or("ResearchHub Academic Analytics");
-    let mut bars = String::new();
-    let max_count = items.iter().map(|i| i.count).max().unwrap_or(1).max(1);
 
     let colors = [
-        "#2563eb", "#3b82f6", "#60a5fa", "#0ea5e9", "#06b6d4", "#10b981", "#8b5cf6",
+        "#2563eb", "#3b82f6", "#60a5fa", "#0ea5e9", "#06b6d4", "#10b981", "#8b5cf6", "#f59e0b",
     ];
 
-    let count = items.len().min(8);
+    let kind_lower = kind.to_lowercase();
+    let title_lower = title.to_lowercase();
+    let is_circular = kind_lower.contains("pie")
+        || kind_lower.contains("donut")
+        || kind_lower.contains("doughnut")
+        || kind_lower.contains("pizza")
+        || kind_lower.contains("rosca")
+        || kind_lower.contains("roda")
+        || kind_lower.contains("circular")
+        || title_lower.contains("rosca")
+        || title_lower.contains("doughnut")
+        || title_lower.contains("donut")
+        || title_lower.contains("pizza")
+        || title_lower.contains("roda");
 
-    for (idx, item) in items.iter().take(8).enumerate() {
-        let y = 100 + idx * 42;
-        let color = colors[idx % colors.len()];
-        let width = ((item.count as f64 / max_count as f64) * 350.0).max(12.0) as usize;
-        let label = if item.label.len() > 26 {
-            format!("{}…", &item.label[..24])
+    let is_donut = !kind_lower.contains("pie") && !title_lower.contains("pie") && !kind_lower.contains("pizza");
+
+    let total_count: usize = items.iter().map(|i| i.count).sum();
+    let safe_total = if total_count == 0 { 1 } else { total_count };
+
+    let (content_svg, total_height) = if is_circular {
+        let count = items.len().min(8);
+        let cx = 175.0f64;
+        let cy = 230.0f64;
+        let r = 105.0f64;
+        let inner_r = 52.0f64;
+
+        let mut current_angle = -std::f64::consts::FRAC_PI_2;
+        let mut slices_svg = String::new();
+
+        for (idx, item) in items.iter().take(8).enumerate() {
+            let fraction = item.count as f64 / safe_total as f64;
+            let slice_angle = fraction * 2.0 * std::f64::consts::PI;
+            let end_angle = current_angle + slice_angle;
+
+            let x1 = cx + r * current_angle.cos();
+            let y1 = cy + r * current_angle.sin();
+            let x2 = cx + r * end_angle.cos();
+            let y2 = cy + r * end_angle.sin();
+            let large_arc = if slice_angle > std::f64::consts::PI { 1 } else { 0 };
+            let color = colors[idx % colors.len()];
+
+            slices_svg.push_str(&format!(
+                r##"<path d="M {:.1} {:.1} L {:.1} {:.1} A {:.1} {:.1} 0 {} 1 {:.1} {:.1} Z" fill="{}" stroke="#ffffff" stroke-width="2"/>"##,
+                cx, cy, x1, y1, r, r, large_arc, x2, y2, color
+            ));
+
+            current_angle = end_angle;
+        }
+
+        let donut_hole = if is_donut {
+            format!(
+                r##"<circle cx="{:.1}" cy="{:.1}" r="{:.1}" fill="#ffffff"/>
+                <text x="{:.1}" y="{:.1}" text-anchor="middle" font-family="sans-serif" font-size="15" font-weight="bold" fill="#0f172a">{}</text>
+                <text x="{:.1}" y="{:.1}" text-anchor="middle" font-family="sans-serif" font-size="11" fill="#64748b">total</text>"##,
+                cx, cy, inner_r,
+                cx, cy - 3.0, total_count,
+                cx, cy + 13.0
+            )
         } else {
-            item.label.clone()
+            String::new()
         };
-        let val_text = item
-            .formatted_value
-            .clone()
-            .unwrap_or_else(|| item.count.to_string());
 
-        bars.push_str(&format!(
-            r##"<text x="36" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
-            <rect x="230" y="{}" width="{}" height="20" rx="4" fill="{}" />
-            <text x="{}" y="{}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
-            y + 15,
-            html_escape(&label),
-            y,
-            width,
-            color,
-            242 + width,
-            y + 15,
-            val_text,
-            item.percentage
-        ));
-    }
+        let mut legend_svg = String::new();
+        for (idx, item) in items.iter().take(8).enumerate() {
+            let y = 130 + idx * 34;
+            let color = colors[idx % colors.len()];
+            let label = if item.label.len() > 24 {
+                format!("{}…", &item.label[..22])
+            } else {
+                item.label.clone()
+            };
+            let val_text = item.formatted_value.clone().unwrap_or_else(|| item.count.to_string());
 
-    let total_height = (120 + count * 42 + 48).max(300);
+            legend_svg.push_str(&format!(
+                r##"<rect x="330" y="{}" width="14" height="14" rx="3" fill="{}"/>
+                <text x="354" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
+                <text x="720" y="{}" text-anchor="end" font-family="sans-serif" font-size="12" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
+                y, color,
+                y + 12, html_escape(&label),
+                y + 12, val_text, item.percentage
+            ));
+        }
+
+        let h = (140 + count * 36 + 60).max(380);
+        (format!("{slices_svg}{donut_hole}{legend_svg}"), h)
+    } else {
+        let max_count = items.iter().map(|i| i.count).max().unwrap_or(1).max(1);
+        let count = items.len().min(8);
+        let mut bars = String::new();
+
+        for (idx, item) in items.iter().take(8).enumerate() {
+            let y = 100 + idx * 42;
+            let color = colors[idx % colors.len()];
+            let width = ((item.count as f64 / max_count as f64) * 350.0).max(12.0) as usize;
+            let label = if item.label.len() > 26 {
+                format!("{}…", &item.label[..24])
+            } else {
+                item.label.clone()
+            };
+            let val_text = item
+                .formatted_value
+                .clone()
+                .unwrap_or_else(|| item.count.to_string());
+
+            bars.push_str(&format!(
+                r##"<text x="36" y="{}" font-family="sans-serif" font-size="13" font-weight="500" fill="#334155">{}</text>
+                <rect x="230" y="{}" width="{}" height="20" rx="4" fill="{}" />
+                <text x="{}" y="{}" font-family="sans-serif" font-size="12" font-weight="bold" fill="#0f172a">{} ({:.1}%)</text>"##,
+                y + 15,
+                html_escape(&label),
+                y,
+                width,
+                color,
+                242 + width,
+                y + 15,
+                val_text,
+                item.percentage
+            ));
+        }
+        let h = (120 + count * 42 + 48).max(300);
+        (bars, h)
+    };
+
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="760" height="{}" viewBox="0 0 760 {}" style="background:#ffffff;border-radius:12px;">
         <rect width="760" height="{}" rx="12" fill="#ffffff" stroke="#e2e8f0" stroke-width="2"/>
@@ -451,7 +542,7 @@ pub fn generate_svg_infographic(
         total_height,
         html_escape(title),
         html_escape(sub),
-        bars,
+        content_svg,
         total_height - 32,
         total_height - 32,
         total_height - 14
@@ -1176,6 +1267,7 @@ pub fn evaluate_charts_and_infographic(
                 &chart.title,
                 chart.subtitle.as_deref(),
                 &calculated_items,
+                &chart.kind,
             ))
         } else {
             None
@@ -1271,6 +1363,7 @@ fn generate_tab_fallback_infographic(conn: &Connection, scope: &str) -> Option<S
             &format!("Visão Geral dos Dados - {scope}"),
             Some("Indicadores Quantitativos da Base Local"),
             &items,
+            "bar",
         ))
     } else {
         None
@@ -1962,5 +2055,44 @@ Tabela 2:
 
         // Painel multi-gráfico consolidado
         assert!(msg_img.is_some());
+    }
+
+    #[test]
+    fn generate_svg_infographic_gera_grafico_em_rosca_com_sucesso() {
+        use base64::Engine;
+        let items = vec![
+            ChartItem {
+                label: "Serra".into(),
+                count: 1368,
+                secondary_value: None,
+                formatted_value: Some("1.368".into()),
+                percentage: 52.4,
+            },
+            ChartItem {
+                label: "Vitória".into(),
+                count: 1243,
+                secondary_value: None,
+                formatted_value: Some("1.243".into()),
+                percentage: 47.6,
+            },
+        ];
+
+        let data_url = generate_svg_infographic(
+            "Distribuição de Artigos por Campus",
+            Some("Gráfico em Rosca"),
+            &items,
+            "doughnut",
+        );
+
+        assert!(data_url.starts_with("data:image/svg+xml;base64,"));
+        let b64 = data_url.strip_prefix("data:image/svg+xml;base64,").unwrap();
+        let decoded = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(b64).unwrap()).unwrap();
+
+        // Deve conter caminhos de arco de fatia <path d="M... A..."/> e círculo central para o furo da rosca
+        assert!(decoded.contains("<path d=\"M "));
+        assert!(decoded.contains("<circle cx="));
+        assert!(decoded.contains("total"));
+        assert!(decoded.contains("Serra"));
+        assert!(decoded.contains("Vitória"));
     }
 }
