@@ -335,6 +335,7 @@ pub async fn call_gemini_api(
     ctx: &WorkspaceAiContext,
     msg_text: &str,
 ) -> Result<(String, Vec<GeminiChartProposal>), AppError> {
+    let model = crate::sync_domain::resolve_gemini_model(Some(model));
     let system_prompt = format!(
         "Você é o assistente inteligente de IA analítica do ResearchHub (Portal do Professor IFES Serra).
 Você está respondendo perguntas sobre a aba ativa '{}' ({}).
@@ -529,7 +530,7 @@ pub async fn send_ai_chat_message(
 
     // 3. Monta o endpoint e modelo
     let base_url = base_url_override.unwrap_or(GEMINI_API_BASE);
-    let model = model_override.unwrap_or(crate::sync_domain::DEFAULT_GEMINI_MODEL);
+    let model = crate::sync_domain::resolve_gemini_model(model_override);
 
     // 4. Consulta a API Gemini
     let (answer_markdown, raw_charts) =
@@ -575,7 +576,7 @@ impl GeminiClient {
         Self {
             base_url: base_url.into(),
             token: token.into(),
-            model: model.unwrap_or_else(|| crate::sync_domain::DEFAULT_GEMINI_MODEL.to_string()),
+            model: crate::sync_domain::resolve_gemini_model(model.as_deref()).to_string(),
             client,
         }
     }
@@ -832,16 +833,16 @@ mod tests {
             .and(query_param("key", "valid_key"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "models": [
-                    { "name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash" }
+                    { "name": "models/gemini-3.8-flash", "displayName": "Gemini 3.8 Flash" }
                 ]
             })))
             .mount(&server)
             .await;
 
-        let client = GeminiClient::new(server.uri(), "valid_key", Some("gemini-2.5-flash".into()));
+        let client = GeminiClient::new(server.uri(), "valid_key", Some("gemini-3.8-flash".into()));
         let res = client.test_token().await.unwrap();
         assert!(res.valid);
-        assert_eq!(res.model, "gemini-2.5-flash");
+        assert_eq!(res.model, "gemini-3.8-flash");
     }
 
     #[tokio::test]
@@ -976,7 +977,7 @@ mod tests {
         });
 
         Mock::given(method("POST"))
-            .and(path("/v1beta/models/gemini-2.5-flash:generateContent"))
+            .and(path("/v1beta/models/gemini-3.8-flash:generateContent"))
             .respond_with(ResponseTemplate::new(200).set_body_json(mock_gemini_resp))
             .mount(&server)
             .await;
@@ -988,7 +989,7 @@ mod tests {
             false,
             Some(&server.uri()),
             "valid_token",
-            Some("gemini-2.5-flash"),
+            Some("gemini-3.8-flash"),
         )
         .await
         .unwrap();

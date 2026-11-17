@@ -173,7 +173,18 @@ pub struct SyncConfigFile {
     pub projects: HashMap<String, ProjectSyncConfig>,
 }
 
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-2.5-flash";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash";
+
+/// Normaliza e resolve o modelo do Gemini para garantir o uso da família Gemini 3.8,
+/// migrando silenciosamente modelos descontinuados (ex: gemini-2.5-flash, gemini-1.5-flash).
+pub fn resolve_gemini_model(model: Option<&str>) -> &str {
+    match model {
+        Some(m) if !m.trim().is_empty() && !m.starts_with("gemini-2.") && !m.starts_with("gemini-1.") => {
+            m.trim()
+        }
+        _ => DEFAULT_GEMINI_MODEL,
+    }
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct GeminiTokenStatusView {
@@ -760,10 +771,7 @@ pub fn gemini_token_view(file: &SyncConfigFile) -> GeminiTokenStatusView {
     GeminiTokenStatusView {
         has_token: file.gemini_token.is_some(),
         token_hint: token_hint(&file.gemini_token),
-        model: file
-            .gemini_model
-            .clone()
-            .unwrap_or_else(|| DEFAULT_GEMINI_MODEL.to_string()),
+        model: resolve_gemini_model(file.gemini_model.as_deref()).to_string(),
     }
 }
 
@@ -787,12 +795,8 @@ pub fn save_gemini_token(
     }
     let mut file = load_config(data_dir)?;
     file.gemini_token = Some(token.to_string());
-    if let Some(m) = model {
-        let m = m.trim();
-        if !m.is_empty() {
-            file.gemini_model = Some(m.to_string());
-        }
-    }
+    let resolved = resolve_gemini_model(model);
+    file.gemini_model = Some(resolved.to_string());
     save_config(data_dir, &file)?;
     Ok(gemini_token_view(&file))
 }
@@ -905,10 +909,14 @@ mod tests {
         assert!(!status_init.has_token);
         assert_eq!(status_init.model, DEFAULT_GEMINI_MODEL);
 
-        let saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-2.5-flash")).unwrap();
+        let saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-3.8-flash")).unwrap();
         assert!(saved.has_token);
         assert_eq!(saved.token_hint.as_deref(), Some("abcd"));
-        assert_eq!(saved.model, "gemini-2.5-flash");
+        assert_eq!(saved.model, "gemini-3.8-flash");
+
+        // Modelos legados como gemini-2.5-flash são automaticamente migrados para gemini-3.8-flash
+        let legacy_saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-2.5-flash")).unwrap();
+        assert_eq!(legacy_saved.model, DEFAULT_GEMINI_MODEL);
 
         // Recarregar
         let loaded = gemini_token_status(d.path()).unwrap();

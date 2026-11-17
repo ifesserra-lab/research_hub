@@ -333,21 +333,21 @@ describe('apiFetch GitHub routing', () => {
 // SEP-042: dedicated Gemini AI Token routes (T008)
 describe('apiFetch Gemini Token routing', () => {
   it('gets gemini token status', async () => {
-    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' });
+    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
     const res = await apiFetch('/gemini/token');
     expect(invoke).toHaveBeenCalledWith('gemini_token_status');
-    expect(res).toEqual({ has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' });
+    expect(res).toEqual({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
   });
 
   it('saves gemini token and model', async () => {
-    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' });
+    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
     await apiFetch('/gemini/token', {
       method: 'POST',
-      body: JSON.stringify({ token: 'AIza_secret_abcd', model: 'gemini-2.5-flash' }),
+      body: JSON.stringify({ token: 'AIza_secret_abcd', model: 'gemini-3.8-flash' }),
     });
     expect(invoke).toHaveBeenCalledWith('gemini_save_token', {
       token: 'AIza_secret_abcd',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.8-flash',
     });
   });
 
@@ -360,12 +360,12 @@ describe('apiFetch Gemini Token routing', () => {
   });
 
   it('tests gemini token connectivity', async () => {
-    invoke.mockResolvedValue({ valid: true, model: 'gemini-2.5-flash', message: 'Conectado' });
+    invoke.mockResolvedValue({ valid: true, model: 'gemini-3.8-flash', message: 'Conectado' });
     const result = await apiFetch('/gemini/token/test', {
       method: 'POST',
     });
     expect(invoke).toHaveBeenCalledWith('gemini_test_token');
-    expect(result).toEqual({ valid: true, model: 'gemini-2.5-flash', message: 'Conectado' });
+    expect(result).toEqual({ valid: true, model: 'gemini-3.8-flash', message: 'Conectado' });
   });
 });
 

@@ -106,5 +106,5 @@ Durante a conversa com o chatbot em qualquer uma das 5 abas, o curador solicita 
 ## Assumptions
 
 - O usuário possui uma chave de API do Google Gemini (obtida no Google AI Studio) e conexão à internet no momento em que desejar fazer perguntas ao chatbot; todas as demais funcionalidades locais das 5 abas continuam funcionando integralmente offline.
-- Por padrão, o sistema utilizará o modelo rápido e multimodal da família Gemini (`gemini-2.5-flash` com fallback automático para `gemini-2.0-flash` / `gemini-1.5-flash`), permitindo também renderizar gráficos e infográficos em imagem PNG de alta resolução diretamente no cliente/núcleo mesmo com chaves gratuitas do Google AI Studio.
+- Por padrão, o sistema utilizará o modelo da família Gemini 3.8 (`gemini-3.8-flash`, com suporte a `gemini-3.8-flash-cyber` e `gemini-3.1-pro-preview`), migrando automaticamente qualquer modelo legado descontinuado, permitindo também renderizar gráficos e infográficos em imagem PNG de alta resolução diretamente no cliente/núcleo mesmo com chaves gratuitas do Google AI Studio.
 - O armazenamento do token do Gemini compartilhará o mesmo cofre local com permissão `0600` (`sync_config.json`) já utilizado pelo Token do GitHub, mantendo um único ponto seguro de credenciais externas no diretório de dados da aplicação.

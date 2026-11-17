@@ -19,7 +19,7 @@ describe('AiChatbotPanel (US2 & US3)', () => {
     // Default mock responses
     mockApiFetch.mockImplementation(async (url, opts = {}) => {
       if (url === '/gemini/token' && opts.method === undefined) {
-        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' };
       }
       if (url.startsWith('/ai/chat') && opts.method === undefined) {
         return [];
@@ -47,7 +47,7 @@ describe('AiChatbotPanel (US2 & US3)', () => {
   it('displays token missing warning when no gemini token is configured', async () => {
     mockApiFetch.mockImplementation(async (url) => {
       if (url === '/gemini/token') {
-        return { has_token: false, token_hint: null, model: 'gemini-2.5-flash' };
+        return { has_token: false, token_hint: null, model: 'gemini-3.8-flash' };
       }
       if (url.startsWith('/ai/chat')) return [];
       return null;
@@ -63,7 +63,7 @@ describe('AiChatbotPanel (US2 & US3)', () => {
   it('sends message to chatbot and renders response with charts and download/pin buttons', async () => {
     mockApiFetch.mockImplementation(async (url, opts = {}) => {
       if (url === '/gemini/token') {
-        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' };
       }
       if (url.startsWith('/ai/chat') && opts.method === undefined) {
         return [];
@@ -123,7 +123,7 @@ describe('AiChatbotPanel (US2 & US3)', () => {
   it('pins chart to dashboard when clicking "Fixar no Dashboard"', async () => {
     mockApiFetch.mockImplementation(async (url, opts = {}) => {
       if (url === '/gemini/token') {
-        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' };
       }
       if (url.startsWith('/ai/chat') && opts.method === undefined) {
         return [
@@ -185,7 +185,7 @@ describe('AiChatbotPanel (US2 & US3)', () => {
     window.confirm = vi.fn().mockReturnValue(true);
     mockApiFetch.mockImplementation(async (url, opts = {}) => {
       if (url === '/gemini/token') {
-        return { has_token: true, token_hint: 'abcd', model: 'gemini-2.5-flash' };
+        return { has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' };
       }
       if (url.startsWith('/ai/chat') && opts.method === undefined) {
         return [{ id: 1, scope: 'horizon-v2', role: 'user', content: 'Mensagem antiga' }];

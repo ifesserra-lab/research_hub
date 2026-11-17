@@ -40,7 +40,7 @@ describe('GeminiTokenDialog (US1)', () => {
     mockApiFetch.mockResolvedValueOnce({
       has_token: true,
       token_hint: 'abcd',
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.8-flash',
     });
     const onTokenChanged = vi.fn();
 
@@ -63,7 +63,7 @@ describe('GeminiTokenDialog (US1)', () => {
         method: 'POST',
         body: JSON.stringify({
           token: 'AIzaSy_supersecret12345abcd',
-          model: 'gemini-2.5-flash',
+          model: 'gemini-3.8-flash',
         }),
       });
     });
@@ -80,7 +80,7 @@ describe('GeminiTokenDialog (US1)', () => {
   it('tests active token and displays model and status message', async () => {
     mockApiFetch.mockResolvedValueOnce({
       valid: true,
-      model: 'gemini-2.5-flash',
+      model: 'gemini-3.8-flash',
       message: 'Chave de API do Gemini válida e conectada com sucesso.',
     });
 
@@ -90,7 +90,7 @@ describe('GeminiTokenDialog (US1)', () => {
         onClose={vi.fn()}
         hasToken={true}
         tokenHint="abcd"
-        model="gemini-2.5-flash"
+        model="gemini-3.8-flash"
       />
     );
 
@@ -107,7 +107,7 @@ describe('GeminiTokenDialog (US1)', () => {
     await waitFor(() => {
       expect(screen.getByText(/chave de api do gemini válida e conectada/i)).toBeDefined();
       expect(screen.getByText(/modelo verificado/i)).toBeDefined();
-      expect(screen.getAllByText(/gemini-2.5-flash/i).length).toBeGreaterThan(0);
+      expect(screen.getAllByText(/gemini-3.8-flash/i).length).toBeGreaterThan(0);
     });
   });
 

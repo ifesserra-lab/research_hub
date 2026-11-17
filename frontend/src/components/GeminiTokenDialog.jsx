@@ -2,10 +2,9 @@ import React, { useState } from 'react';
 import { apiFetch } from '../services/api.js';
 
 export const GEMINI_AVAILABLE_MODELS = [
-  { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recomendado - Mais rápido e multimodal)' },
-  { id: 'gemini-2.0-flash', label: 'Gemini 2.0 Flash' },
-  { id: 'gemini-1.5-flash', label: 'Gemini 1.5 Flash' },
-  { id: 'gemini-1.5-pro', label: 'Gemini 1.5 Pro' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recomendado - Mais recente, rápido e inteligente)' },
+  { id: 'gemini-3.8-flash-cyber', label: 'Gemini 3.8 Flash Cyber (Foco em segurança e código)' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio complexo)' },
 ];
 
 export default function GeminiTokenDialog({
@@ -13,11 +12,15 @@ export default function GeminiTokenDialog({
   onClose,
   hasToken = false,
   tokenHint = null,
-  model = 'gemini-2.5-flash',
+  model = 'gemini-3.8-flash',
   onTokenChanged,
 }) {
   const [tokenInput, setTokenInput] = useState('');
-  const [selectedModel, setSelectedModel] = useState(model || 'gemini-2.5-flash');
+  const [selectedModel, setSelectedModel] = useState(
+    model && !model.startsWith('gemini-2.') && !model.startsWith('gemini-1.')
+      ? model
+      : 'gemini-3.8-flash'
+  );
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState(null);
   const [testResult, setTestResult] = useState(null);

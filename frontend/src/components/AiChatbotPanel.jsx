@@ -36,7 +36,7 @@ export default function AiChatbotPanel({
 }) {
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
-  const [tokenStatus, setTokenStatus] = useState({ has_token: false, token_hint: null, model: 'gemini-2.5-flash' });
+  const [tokenStatus, setTokenStatus] = useState({ has_token: false, token_hint: null, model: 'gemini-3.8-flash' });
   const [isTokenDialogOpen, setIsTokenDialogOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);

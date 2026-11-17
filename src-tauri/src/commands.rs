@@ -1117,10 +1117,7 @@ pub async fn ai_send_message(
     }; // Lock do SQLite liberado antes do await da rede!
 
     // 2. Chamada de rede ao Gemini (fora de qualquer lock de banco)
-    let model = cfg
-        .gemini_model
-        .as_deref()
-        .unwrap_or(crate::sync_domain::DEFAULT_GEMINI_MODEL);
+    let model = crate::sync_domain::resolve_gemini_model(cfg.gemini_model.as_deref());
 
     let (answer_markdown, raw_charts) = crate::ai_chatbot::call_gemini_api(
         crate::ai_chatbot::GEMINI_API_BASE,

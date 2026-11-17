@@ -2,7 +2,7 @@
 
 ## R1. Armazenamento e Fluxo do Token da API Gemini (`FR-001`, `FR-002`)
 
-- **Decision**: Estender `SyncConfigFile` em `src-tauri/src/sync_domain.rs` (`sync_config.json`, protegido com permissão `0600` no diretório de dados da aplicação do SO) adicionando os campos opcionais `gemini_token: Option<String>` e `gemini_model: Option<String>` (com default `"gemini-2.5-flash"`), expondo os comandos IPC `gemini_token_status`, `gemini_save_token`, `gemini_test_token` e `gemini_remove_token`.
+- **Decision**: Estender `SyncConfigFile` em `src-tauri/src/sync_domain.rs` (`sync_config.json`, protegido com permissão `0600` no diretório de dados da aplicação do SO) adicionando os campos opcionais `gemini_token: Option<String>` e `gemini_model: Option<String>` (com default `"gemini-3.8-flash"`), expondo os comandos IPC `gemini_token_status`, `gemini_save_token`, `gemini_test_token` e `gemini_remove_token`. Modelos descontinuados como `gemini-2.5-flash` são migrados automaticamente.
 - **Rationale**: O usuário solicitou expressamente que o token da IA seja colocado *"do mesmo modo que é colocado o github token"*. Reutilizar `sync_config.json` (com escrita atômica via `.tmp` e `chmod 0600`) garante exatamente a mesma postura de segurança auditada pela suíte de testes existente, mantendo `token_hint` (últimos 4 caracteres) e zero exposição da chave completa na UI ou em logs.
 - **Alternatives considered**:
   - Salvar o token no `localStorage` do navegador/WebView (rejeitado: viola o Princípio VI da Constituição e exporia a chave no JavaScript).
