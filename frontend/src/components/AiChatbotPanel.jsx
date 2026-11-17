@@ -149,20 +149,43 @@ export default function AiChatbotPanel({
     }
   }
 
-  function handleDownloadPng(chart, imageDataUrl) {
-    if (imageDataUrl && imageDataUrl.startsWith('data:image/')) {
-      const a = document.createElement('a');
-      a.href = imageDataUrl;
-      a.download = `${chart.title.toLowerCase().replace(/[^a-z0-9]/g, '_')}.png`;
-      a.click();
-      return;
-    }
+  function triggerDownloadBlob(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }, 1000);
+  }
 
-    // Renderiza o gráfico em Canvas 2x de alta resolução e baixa como PNG
+  function downloadCanvasAsPng(canvas, filename) {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob((blob) => {
+        if (blob) {
+          triggerDownloadBlob(blob, filename);
+        }
+      }, 'image/png');
+    } else {
+      const dataUrl = canvas.toDataURL('image/png');
+      const a = document.createElement('a');
+      a.href = dataUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => document.body.removeChild(a), 1000);
+    }
+  }
+
+  function handleDownloadPng(chart) {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
     const width = 800;
-    const height = 480;
+    const items = chart.items || [];
+    const height = Math.max(340 + items.length * 40, 480);
     canvas.width = width * 2;
     canvas.height = height * 2;
     ctx.scale(2, 2);
@@ -177,59 +200,215 @@ export default function AiChatbotPanel({
 
     ctx.fillStyle = '#0f172a';
     ctx.font = 'bold 20px sans-serif';
-    ctx.fillText(chart.title, 40, 42);
+    ctx.fillText(chart.title || 'Gráfico Analítico', 40, 42);
 
     ctx.fillStyle = '#64748b';
     ctx.font = '13px sans-serif';
     ctx.fillText(chart.subtitle || 'ResearchHub Analytics - IFES Serra', 40, 64);
 
     // Barras
-    const items = chart.items || [];
-    const maxVal = Math.max(...items.map((i) => i.count), 1);
+    const maxVal = Math.max(...items.map((i) => i.count || 0), 1);
     const colors = ['#2563eb', '#3b82f6', '#60a5fa', '#0ea5e9', '#06b6d4', '#10b981', '#8b5cf6'];
 
-    items.slice(0, 6).forEach((item, idx) => {
-      const y = 130 + idx * 46;
+    items.slice(0, 10).forEach((item, idx) => {
+      const y = 110 + idx * 42;
       ctx.fillStyle = '#334155';
       ctx.font = '500 13px sans-serif';
-      const label = item.label.length > 24 ? item.label.slice(0, 22) + '…' : item.label;
+      const label = item.label.length > 26 ? item.label.slice(0, 24) + '…' : item.label;
       ctx.fillText(label, 40, y + 16);
 
-      const barWidth = Math.max((item.count / maxVal) * 360, 12);
+      const barWidth = Math.max(((item.count || 0) / maxVal) * 360, 12);
       ctx.fillStyle = colors[idx % colors.length];
       ctx.beginPath();
-      ctx.roundRect(240, y, barWidth, 22, 4);
+      if (typeof ctx.roundRect === 'function') {
+        ctx.roundRect(240, y, barWidth, 22, 4);
+      } else {
+        ctx.rect(240, y, barWidth, 22);
+      }
       ctx.fill();
 
       ctx.fillStyle = '#0f172a';
       ctx.font = 'bold 12px sans-serif';
-      const valText = item.formatted_value || `${item.count} (${item.percentage?.toFixed(1)}%)`;
+      const valText = item.formatted_value || `${item.count} (${(item.percentage || 0).toFixed(1)}%)`;
       ctx.fillText(valText, 250 + barWidth, y + 16);
     });
 
     // Rodapé
     ctx.strokeStyle = '#f1f5f9';
     ctx.beginPath();
-    ctx.moveTo(40, 430);
-    ctx.lineTo(width - 40, 430);
+    ctx.moveTo(40, height - 50);
+    ctx.lineTo(width - 40, height - 50);
     ctx.stroke();
 
     ctx.fillStyle = '#94a3b8';
     ctx.font = '11px sans-serif';
-    ctx.fillText('Portal do Professor IFES Serra • Gerado por Gemini IA', 40, 452);
+    ctx.fillText('Portal do Professor IFES Serra • Gerado por Gemini IA', 40, height - 26);
 
-    const a = document.createElement('a');
-    a.href = canvas.toDataURL('image/png');
-    a.download = `${chart.title.toLowerCase().replace(/[^a-z0-9]/g, '_')}.png`;
-    a.click();
+    const filename = `${(chart.title || 'grafico').toLowerCase().replace(/[^a-z0-9]/g, '_')}.png`;
+    downloadCanvasAsPng(canvas, filename);
+  }
+
+  function handleDownloadTablePng(headers, rows, title = 'Tabela de Dados') {
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const width = 840;
+    const rowHeight = 36;
+    const headerHeight = 90;
+    const height = Math.max(headerHeight + (rows.length + 1) * rowHeight + 60, 320);
+
+    canvas.width = width * 2;
+    canvas.height = height * 2;
+    ctx.scale(2, 2);
+
+    // Fundo
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+
+    // Header do card
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, width, 70);
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText(title, 36, 38);
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('ResearchHub Analytics - Tabela de Dados', 36, 56);
+
+    // Cabeçalho da tabela
+    const startY = 85;
+    const colCount = Math.max(headers.length, 1);
+    const colWidth = (width - 72) / colCount;
+
+    ctx.fillStyle = '#f1f5f9';
+    ctx.fillRect(36, startY, width - 72, 34);
+
+    ctx.fillStyle = '#1e293b';
+    ctx.font = 'bold 12px sans-serif';
+    headers.forEach((h, i) => {
+      ctx.fillText(h, 46 + i * colWidth, startY + 22);
+    });
+
+    // Linhas de dados
+    ctx.font = '12px sans-serif';
+    rows.forEach((row, rIdx) => {
+      const y = startY + 34 + rIdx * rowHeight;
+      ctx.fillStyle = rIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
+      ctx.fillRect(36, y, width - 72, rowHeight);
+
+      ctx.strokeStyle = '#e2e8f0';
+      ctx.strokeRect(36, y, width - 72, rowHeight);
+
+      ctx.fillStyle = '#334155';
+      row.forEach((cell, cIdx) => {
+        const text = cell.length > 28 ? cell.slice(0, 26) + '…' : cell;
+        ctx.fillText(text, 46 + cIdx * colWidth, y + 22);
+      });
+    });
+
+    // Rodapé
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('Portal do Professor IFES Serra • Gerado por Gemini IA', 36, height - 20);
+
+    const filename = `${title.toLowerCase().replace(/[^a-z0-9]/g, '_')}.png`;
+    downloadCanvasAsPng(canvas, filename);
+  }
+
+  function parseMarkdownBlocks(text) {
+    if (!text) return [];
+    const lines = text.split('\n');
+    const blocks = [];
+    let currentTable = null;
+
+    for (let i = 0; i < lines.length; i++) {
+      const rawLine = lines[i];
+      const trimmed = rawLine.trim();
+
+      if (trimmed.startsWith('|') && trimmed.endsWith('|') && trimmed.split('|').length > 2) {
+        const cells = trimmed
+          .split('|')
+          .slice(1, -1)
+          .map((c) => c.trim());
+
+        const isSeparator = cells.every((c) => /^[-:\s]+$/.test(c));
+        if (isSeparator) {
+          continue;
+        }
+
+        if (!currentTable) {
+          currentTable = { type: 'table', headers: cells, rows: [] };
+        } else {
+          currentTable.rows.push(cells);
+        }
+      } else {
+        if (currentTable) {
+          blocks.push(currentTable);
+          currentTable = null;
+        }
+        if (trimmed) {
+          blocks.push({ type: 'line', text: trimmed });
+        }
+      }
+    }
+
+    if (currentTable) {
+      blocks.push(currentTable);
+    }
+
+    return blocks;
   }
 
   function renderMarkdownText(text) {
     if (!text) return null;
-    const lines = text.split('\n');
+    const blocks = parseMarkdownBlocks(text);
+
     return (
-      <div className="space-y-1.5 text-sm text-slate-800 leading-relaxed break-words">
-        {lines.map((line, idx) => {
+      <div className="space-y-2 text-sm text-slate-800 leading-relaxed break-words">
+        {blocks.map((block, idx) => {
+          if (block.type === 'table') {
+            return (
+              <div key={idx} className="my-3 overflow-x-auto rounded-lg border border-slate-200 shadow-sm bg-white">
+                <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-b border-slate-200">
+                  <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                    <span>📊</span>
+                    <span>Tabela de Informações</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadTablePng(block.headers, block.rows, 'Tabela_Analitica')}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors flex items-center gap-1 shadow-xs"
+                  >
+                    <span>🖼️</span>
+                    <span>Baixar Tabela (PNG)</span>
+                  </button>
+                </div>
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100/75 text-slate-800 font-semibold border-b border-slate-200">
+                    <tr>
+                      {block.headers.map((h, hIdx) => (
+                        <th key={hIdx} className="px-3 py-2">{h}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {block.rows.map((row, rIdx) => (
+                      <tr key={rIdx} className={rIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50/60'}>
+                        {row.map((cell, cIdx) => (
+                          <td key={cIdx} className="px-3 py-2 text-slate-700 font-medium">
+                            {cell}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            );
+          }
+
+          const line = block.text;
           if (line.startsWith('### ')) {
             return (
               <h4 key={idx} className="font-bold text-slate-900 mt-2 text-sm">

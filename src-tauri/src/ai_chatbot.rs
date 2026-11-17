@@ -87,11 +87,15 @@ pub struct GeminiChartProposal {
     pub subtitle: Option<String>,
     #[serde(default = "default_chart_kind")]
     pub kind: String,
+    #[serde(default)]
     pub entity: String,
+    #[serde(default)]
     pub group_by: String,
     #[serde(default = "default_metric")]
     pub metric: String,
     pub metric_field: Option<String>,
+    #[serde(default)]
+    pub items: Vec<ChartItem>,
 }
 
 fn default_chart_kind() -> String {
@@ -145,7 +149,13 @@ pub fn build_workspace_context(
             }
             ctx.total_records = total;
             ctx.summary_notes.push(format!(
-                "Base Horizon v2 com {} entidades acadêmicas e total de {} registros.",
+                "Base Horizon v2 com {} entidades acadêmicas e total de {} registros. Entidades e colunas recomendadas para gráficos:\n\
+                - initiatives: agrupar por 'campus', 'tipo', 'natureza', 'ano'\n\
+                - articles: agrupar por 'ano', 'campus', 'qualis'\n\
+                - researchers: agrupar por 'campus', 'titulacao'\n\
+                - fellowships: agrupar por 'modalidade', 'campus'\n\
+                - groups: agrupar por 'campus', 'area'\n\
+                - campuses: agrupar por 'name'",
                 tables.len(),
                 total
             ));
@@ -180,7 +190,13 @@ pub fn build_workspace_context(
             }
             ctx.total_records = total;
             ctx.summary_notes.push(format!(
-                "Base Horizon Legacy com total de {} registros.",
+                "Base Horizon Legacy com total de {} registros. Entidades e colunas recomendadas para gráficos:\n\
+                - initiatives: agrupar por 'campus', 'tipo', 'natureza', 'ano'\n\
+                - articles: agrupar por 'ano', 'campus', 'qualis'\n\
+                - researchers: agrupar por 'campus', 'titulacao'\n\
+                - fellowships: agrupar por 'modalidade', 'campus'\n\
+                - groups: agrupar por 'campus', 'area'\n\
+                - campuses: agrupar por 'name'",
                 total
             ));
         }
@@ -196,8 +212,11 @@ pub fn build_workspace_context(
             ctx.total_records = count_acoes + count_part;
             ctx.table_counts.push(("Ações de Extensão".to_string(), count_acoes));
             ctx.table_counts.push(("Participações em Ações".to_string(), count_part));
-            ctx.available_entities.push("src_acoes".to_string());
-            ctx.available_entities.push("src_participacoes".to_string());
+            ctx.available_entities.push("acoes".to_string());
+            ctx.available_entities.push("participacoes".to_string());
+            ctx.summary_notes.push(
+                "Entidades e colunas para gráficos no SRC: 'acoes' (agrupar por 'campus', 'natureza', 'tipo'), 'participacoes' (agrupar por 'tipo').".to_string()
+            );
 
             // Agregações anonimizadas por campus e natureza (sem dados individuais de pessoas)
             let mut stmt = conn.prepare(
@@ -362,33 +381,43 @@ pub async fn call_gemini_api(
     let model = crate::sync_domain::resolve_gemini_model(Some(model));
     let token = token.trim();
     let system_prompt = format!(
-        "Você é o assistente inteligente de IA analítica do ResearchHub (Portal do Professor IFES Serra).
-Você está respondendo perguntas sobre a aba ativa '{}' ({}).
-Total de registros: {}.
-Contagens por tabela: {:?}.
-Resumos adicionais: {:?}.
-Diretrizes fundamentais:
-- Responda SEMPRE em português claro, objetivo e estruturado em Markdown.
-- Baseie suas afirmações estritamente nos dados informados no contexto.
-- NUNCA exponha dados pessoais identificáveis (CPFs, e-mails pessoais).
-- Se a pergunta envolver gráficos, rankings, comparações ou se for solicitada uma visualização/imagem, você DEVE propor um gráfico na chave 'charts' do JSON.
-- Retorne SEMPRE sua resposta em formato JSON estrito:
+        "Você é o assistente inteligente de IA analítica de dados do ResearchHub (Portal do Professor IFES Serra).
+Você está respondendo perguntas sobre a aba ativa '{scope}' ({proj}).
+Total de registros no banco: {total}.
+Tabelas e contagens locais: {counts:?}.
+Esquema e entidades disponíveis: {notes:?}.
+
+DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
+1. Responda SEMPRE em português claro, profissional e estruturado com Markdown.
+2. Formate SEMPRE tabelas comparativas e resumos em tabelas Markdown com colunas (ex: '| Categoria | Quantidade | Percentual |') para facilitar a leitura.
+3. SEMPRE QUE O USUÁRIO SOLICITAR DADOS, DISTRIBUIÇÕES, RANKINGS, TOTAIS, COMPARAÇÕES OU PEDIR GRÁFICOS OU IMAGENS:
+   - Você DEVE incluir pelo menos 1 gráfico no array 'charts' do JSON.
+   - Forneça no array 'items' do gráfico as categorias e valores correspondentes (ex: [ {{\"label\": \"Serra\", \"count\": 25}}, {{\"label\": \"Vitória\", \"count\": 18}} ]).
+   - O campo 'items' permite que a interface gere imediatamente o gráfico visual e a imagem PNG de alta resolução para download!
+4. NUNCA exponha dados sensíveis como CPFs ou e-mails pessoais.
+5. Retorne SEMPRE a resposta estritamente em formato JSON válido:
 {{
-  \"answer_markdown\": \"resposta detalhada em markdown...\",
+  \"answer_markdown\": \"sua resposta completa em markdown, incluindo tabelas com pipes |...\",
   \"charts\": [
     {{
-      \"title\": \"Título do Gráfico\",
-      \"subtitle\": \"Subtítulo opcional\",
-      \"kind\": \"bar\" | \"donut\" | \"columns\",
-      \"entity\": \"nome_da_tabela\",
-      \"group_by\": \"nome_da_coluna_de_agrupamento\",
+      \"title\": \"Título Descritivo do Gráfico\",
+      \"subtitle\": \"Subtítulo ou filtro aplicado\",
+      \"kind\": \"bar\",
+      \"entity\": \"initiatives\",
+      \"group_by\": \"campus\",
       \"metric\": \"count\",
-      \"metric_field\": null
+      \"items\": [
+        {{ \"label\": \"Categoria A\", \"count\": 45 }},
+        {{ \"label\": \"Categoria B\", \"count\": 30 }}
+      ]
     }}
-  ],
-  \"image_prompt\": null
+  ]
 }}",
-        ctx.scope, ctx.project_name, ctx.total_records, ctx.table_counts, ctx.summary_notes
+        scope = ctx.scope,
+        proj = ctx.project_name,
+        total = ctx.total_records,
+        counts = ctx.table_counts,
+        notes = ctx.summary_notes
     );
 
     let client = reqwest::Client::builder()
@@ -532,6 +561,33 @@ async fn parse_gemini_response(
     Ok((structured.answer_markdown, structured.charts))
 }
 
+pub fn normalize_chart_entity(scope: &str, entity: &str) -> String {
+    let clean = entity.trim().to_lowercase();
+    match scope {
+        "horizon-v2" => {
+            let s = clean.strip_prefix("hv2_").unwrap_or(&clean);
+            if s == "research_groups" { "groups".to_string() }
+            else if s == "research_initiatives" { "initiatives".to_string() }
+            else if s == "research_productions" { "research_productions".to_string() }
+            else { s.to_string() }
+        }
+        "horizon" => {
+            let s = clean.strip_prefix("hv2_").unwrap_or(&clean);
+            if s == "research_groups" { "groups".to_string() }
+            else if s == "research_initiatives" { "initiatives".to_string() }
+            else { s.to_string() }
+        }
+        "src" => {
+            if clean.contains("part") {
+                "participacoes".to_string()
+            } else {
+                "acoes".to_string()
+            }
+        }
+        _ => clean,
+    }
+}
+
 /// Avalia as especificações de gráficos retornadas pelo Gemini contra o banco local
 /// e gera o Data URL do infográfico visual correspondente.
 pub fn evaluate_charts_and_infographic(
@@ -542,10 +598,11 @@ pub fn evaluate_charts_and_infographic(
     let mut evaluated_charts: Vec<GeneratedChartPayload> = Vec::new();
 
     for chart in charts {
+        let norm_entity = normalize_chart_entity(scope, &chart.entity);
         let fake_cfg = crate::analytics::CustomDashboardChart {
             id: 0,
             scope: scope.to_string(),
-            entity: chart.entity.clone(),
+            entity: norm_entity.clone(),
             title: chart.title.clone(),
             group_by: chart.group_by.clone(),
             metric: chart.metric.clone(),
@@ -556,20 +613,35 @@ pub fn evaluate_charts_and_infographic(
             created_at: String::new(),
         };
 
-        let calculated_items = match crate::analytics::compute_custom_chart_section(
+        let mut calculated_items = match crate::analytics::compute_custom_chart_section(
             conn,
             &fake_cfg,
             &FilterSpec::default(),
         ) {
-            Ok(sec) => sec.items,
-            Err(_) => Vec::new(),
+            Ok(sec) if !sec.items.is_empty() => sec.items,
+            _ => Vec::new(),
         };
+
+        // Fallback: se o cálculo local estiver vazio mas o modelo forneceu itens,
+        // preenche os itens com percentuais e valores formatados
+        if calculated_items.is_empty() && !chart.items.is_empty() {
+            let total_count: usize = chart.items.iter().map(|i| i.count).sum();
+            calculated_items = chart.items.into_iter().map(|mut it| {
+                if it.percentage == 0.0 && total_count > 0 {
+                    it.percentage = (it.count as f64 / total_count as f64) * 100.0;
+                }
+                if it.formatted_value.is_none() {
+                    it.formatted_value = Some(format!("{}", it.count));
+                }
+                it
+            }).collect();
+        }
 
         evaluated_charts.push(GeneratedChartPayload {
             title: chart.title,
             subtitle: chart.subtitle,
             kind: chart.kind,
-            entity: chart.entity,
+            entity: norm_entity,
             group_by: chart.group_by,
             metric: chart.metric,
             metric_field: chart.metric_field,
