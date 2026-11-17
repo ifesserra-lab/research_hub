@@ -41,6 +41,7 @@ export default function AiChatbotPanel({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [pinnedSuccess, setPinnedSuccess] = useState({});
+  const [generatedImages, setGeneratedImages] = useState({});
 
   const messagesEndRef = useRef(null);
 
@@ -88,6 +89,8 @@ export default function AiChatbotPanel({
     setError(null);
     setInputMessage('');
 
+    const wantsImage = /imagem|img|infogr[aá]fico|quadro|gr[aá]fico|visual/i.test(text);
+
     try {
       const res = await apiFetch('/ai/chat', {
         method: 'POST',
@@ -100,6 +103,12 @@ export default function AiChatbotPanel({
 
       if (Array.isArray(res)) {
         setMessages(res);
+        const lastMsg = res[res.length - 1];
+        if (lastMsg && lastMsg.role === 'assistant' && wantsImage && !lastMsg.image_data_url) {
+          setTimeout(() => {
+            handleRenderMarkdownImageOnly(lastMsg, lastMsg.id || (res.length - 1));
+          }, 60);
+        }
       }
     } catch (err) {
       setError(err?.message || 'Falha ao consultar o Gemini.');
@@ -248,6 +257,243 @@ export default function AiChatbotPanel({
     downloadCanvasAsPng(canvas, filename);
   }
 
+  function wrapText(ctx, text, maxWidth) {
+    if (!text) return [];
+    const words = text.split(' ');
+    const lines = [];
+    let currentLine = '';
+
+    for (let i = 0; i < words.length; i++) {
+      const word = words[i];
+      const testLine = currentLine ? `${currentLine} ${word}` : word;
+      const metrics = ctx && ctx.measureText ? ctx.measureText(testLine) : { width: testLine.length * 8 };
+      if (metrics.width > maxWidth && currentLine) {
+        lines.push(currentLine);
+        currentLine = word;
+      } else {
+        currentLine = testLine;
+      }
+    }
+    if (currentLine) {
+      lines.push(currentLine);
+    }
+    return lines;
+  }
+
+  function renderMarkdownToCanvas(text, title = 'Resumo Analítico IFES') {
+    const blocks = parseMarkdownBlocks(text);
+    const width = 840;
+
+    const dummyCanvas = document.createElement('canvas');
+    const dCtx = dummyCanvas.getContext('2d') || {
+      measureText: (t) => ({ width: (t || '').length * 8 }),
+    };
+
+    let estimatedY = 95;
+
+    blocks.forEach((block) => {
+      if (block.type === 'table') {
+        const rowHeight = 32;
+        estimatedY += 40 + ((block.rows || []).length + 1) * rowHeight + 16;
+      } else {
+        const line = block.text || '';
+        if (line.startsWith('## ') || line.startsWith('### ')) {
+          estimatedY += 36;
+        } else if (line.startsWith('- ') || line.startsWith('* ')) {
+          const wrapped = wrapText(dCtx, line.slice(2), width - 110);
+          estimatedY += wrapped.length * 22 + 8;
+        } else {
+          const wrapped = wrapText(dCtx, line, width - 80);
+          estimatedY += wrapped.length * 22 + 10;
+        }
+      }
+    });
+
+    const totalHeight = Math.max(estimatedY + 60, 360);
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return canvas;
+
+    canvas.width = width * 2;
+    canvas.height = totalHeight * 2;
+    ctx.scale(2, 2);
+
+    // Fundo branco
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, totalHeight);
+
+    // Top header estilizado
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, width, 75);
+
+    ctx.strokeStyle = '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, 75);
+    ctx.lineTo(width, 75);
+    ctx.stroke();
+
+    ctx.fillStyle = '#0f172a';
+    ctx.font = 'bold 18px sans-serif';
+    ctx.fillText(title, 40, 36);
+
+    ctx.fillStyle = '#64748b';
+    ctx.font = '12px sans-serif';
+    ctx.fillText('ResearchHub Analytics • Portal do Professor IFES Serra', 40, 56);
+
+    let currentY = 105;
+
+    blocks.forEach((block) => {
+      if (block.type === 'table') {
+        const headers = block.headers || [];
+        const rows = block.rows || [];
+        const colCount = Math.max(headers.length, 1);
+        const colWidth = (width - 80) / colCount;
+        const rowHeight = 30;
+
+        // Header da tabela
+        ctx.fillStyle = '#f1f5f9';
+        ctx.fillRect(40, currentY, width - 80, 32);
+
+        ctx.fillStyle = '#1e293b';
+        ctx.font = 'bold 12px sans-serif';
+        headers.forEach((h, hIdx) => {
+          ctx.fillText(h, 48 + hIdx * colWidth, currentY + 20);
+        });
+
+        currentY += 32;
+
+        // Linhas da tabela
+        ctx.font = '12px sans-serif';
+        rows.forEach((row, rIdx) => {
+          ctx.fillStyle = rIdx % 2 === 0 ? '#ffffff' : '#f8fafc';
+          ctx.fillRect(40, currentY, width - 80, rowHeight);
+
+          ctx.strokeStyle = '#e2e8f0';
+          ctx.strokeRect(40, currentY, width - 80, rowHeight);
+
+          ctx.fillStyle = '#334155';
+          row.forEach((cell, cIdx) => {
+            const textVal = cell.length > 26 ? cell.slice(0, 24) + '…' : cell;
+            ctx.fillText(textVal, 48 + cIdx * colWidth, currentY + 20);
+          });
+
+          currentY += rowHeight;
+        });
+
+        currentY += 16;
+      } else {
+        const line = block.text || '';
+        if (line.startsWith('## ')) {
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 16px sans-serif';
+          ctx.fillText(line.slice(3), 40, currentY + 16);
+          currentY += 32;
+        } else if (line.startsWith('### ')) {
+          ctx.fillStyle = '#1e293b';
+          ctx.font = 'bold 14px sans-serif';
+          ctx.fillText(line.slice(4), 40, currentY + 14);
+          currentY += 28;
+        } else if (line.startsWith('- ') || line.startsWith('* ')) {
+          const wrapped = wrapText(ctx, line.slice(2), width - 110);
+          ctx.fillStyle = '#2563eb';
+          ctx.beginPath();
+          ctx.arc(46, currentY + 9, 3, 0, Math.PI * 2);
+          ctx.fill();
+
+          ctx.fillStyle = '#334155';
+          ctx.font = '13px sans-serif';
+          wrapped.forEach((wLine, wIdx) => {
+            ctx.fillText(wLine, 58, currentY + 13 + wIdx * 20);
+          });
+          currentY += wrapped.length * 20 + 8;
+        } else {
+          const cleanLine = line.replace(/\*\*/g, '');
+          const wrapped = wrapText(ctx, cleanLine, width - 80);
+          ctx.fillStyle = '#334155';
+          ctx.font = '13px sans-serif';
+          wrapped.forEach((wLine, wIdx) => {
+            ctx.fillText(wLine, 40, currentY + 13 + wIdx * 20);
+          });
+          currentY += wrapped.length * 20 + 10;
+        }
+      }
+    });
+
+    // Rodapé
+    ctx.strokeStyle = '#f1f5f9';
+    ctx.beginPath();
+    ctx.moveTo(40, totalHeight - 40);
+    ctx.lineTo(width - 40, totalHeight - 40);
+    ctx.stroke();
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '11px sans-serif';
+    ctx.fillText('Portal do Professor IFES Serra • Gerado por Gemini IA', 40, totalHeight - 20);
+
+    return canvas;
+  }
+
+  function handleRenderMarkdownImageOnly(msg, key) {
+    if (!msg?.content) return;
+    const canvas = renderMarkdownToCanvas(msg.content, 'Resumo Analítico - IFES Serra');
+    if (typeof canvas.toDataURL === 'function') {
+      const dataUrl = canvas.toDataURL('image/png');
+      setGeneratedImages((prev) => ({ ...prev, [key]: dataUrl }));
+      return dataUrl;
+    }
+  }
+
+  function handleGenerateMarkdownImage(msg, key) {
+    if (!msg?.content) return;
+    const canvas = renderMarkdownToCanvas(msg.content, 'Resumo Analítico - IFES Serra');
+    if (typeof canvas.toDataURL === 'function') {
+      const dataUrl = canvas.toDataURL('image/png');
+      setGeneratedImages((prev) => ({ ...prev, [key]: dataUrl }));
+    }
+    downloadCanvasAsPng(canvas, `resumo_analitico_${Date.now()}.png`);
+  }
+
+  function handleDownloadImage(dataUrlOrChart, filename = 'imagem_gemini') {
+    if (!dataUrlOrChart) return;
+    if (typeof dataUrlOrChart === 'string') {
+      if (dataUrlOrChart.startsWith('data:image/svg')) {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = (img.naturalWidth || 760) * 2;
+          canvas.height = (img.naturalHeight || 440) * 2;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.scale(2, 2);
+            ctx.drawImage(img, 0, 0);
+            downloadCanvasAsPng(canvas, `${filename}.png`);
+          }
+        };
+        img.src = dataUrlOrChart;
+        return;
+      }
+      if (dataUrlOrChart.startsWith('data:image/')) {
+        fetch(dataUrlOrChart)
+          .then((res) => res.blob())
+          .then((blob) => triggerDownloadBlob(blob, `${filename}.png`))
+          .catch(() => {
+            const a = document.createElement('a');
+            a.href = dataUrlOrChart;
+            a.download = `${filename}.png`;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => document.body.removeChild(a), 1000);
+          });
+        return;
+      }
+    }
+    if (typeof dataUrlOrChart === 'object') {
+      handleDownloadPng(dataUrlOrChart);
+    }
+  }
+
   function handleDownloadTablePng(headers, rows, title = 'Tabela de Dados') {
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
@@ -360,6 +606,27 @@ export default function AiChatbotPanel({
     return blocks;
   }
 
+  function renderInlineFormatted(text) {
+    if (!text) return null;
+    const imgMatch = text.match(/^!\[(.*?)\]\((.*?)\)$/);
+    if (imgMatch) {
+      return (
+        <span className="my-2 p-1 bg-white border border-slate-200 rounded-lg shadow-xs inline-block">
+          <img src={imgMatch[2]} alt={imgMatch[1]} className="max-w-full h-auto rounded" />
+          {imgMatch[1] && <span className="text-[11px] text-slate-500 block mt-1">{imgMatch[1]}</span>}
+        </span>
+      );
+    }
+
+    const parts = text.split(/(\*\*.*?\*\*)/g);
+    return parts.map((part, pIdx) => {
+      if (part.startsWith('**') && part.endsWith('**')) {
+        return <strong key={pIdx} className="font-semibold text-slate-900">{part.slice(2, -2)}</strong>;
+      }
+      return part;
+    });
+  }
+
   function renderMarkdownText(text) {
     if (!text) return null;
     const blocks = parseMarkdownBlocks(text);
@@ -412,14 +679,14 @@ export default function AiChatbotPanel({
           if (line.startsWith('### ')) {
             return (
               <h4 key={idx} className="font-bold text-slate-900 mt-2 text-sm">
-                {line.slice(4)}
+                {renderInlineFormatted(line.slice(4))}
               </h4>
             );
           }
           if (line.startsWith('## ')) {
             return (
               <h3 key={idx} className="font-bold text-slate-900 mt-3 text-base">
-                {line.slice(3)}
+                {renderInlineFormatted(line.slice(3))}
               </h3>
             );
           }
@@ -427,11 +694,11 @@ export default function AiChatbotPanel({
             return (
               <div key={idx} className="flex items-start gap-1.5 ml-2">
                 <span className="text-blue-500 font-bold">•</span>
-                <span>{line.slice(2)}</span>
+                <span>{renderInlineFormatted(line.slice(2))}</span>
               </div>
             );
           }
-          return <p key={idx}>{line}</p>;
+          return <p key={idx}>{renderInlineFormatted(line)}</p>;
         })}
       </div>
     );
@@ -559,7 +826,53 @@ export default function AiChatbotPanel({
                     <p className="text-sm leading-relaxed">{msg.content}</p>
                   ) : (
                     <div className="space-y-3">
+                      {/* Conteúdo Markdown com tabelas nativas */}
                       {renderMarkdownText(msg.content)}
+
+                      {/* Ações da Resposta */}
+                      <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200/70">
+                        <button
+                          type="button"
+                          onClick={() => handleGenerateMarkdownImage(msg, msg.id || index)}
+                          className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors flex items-center gap-1.5 shadow-xs"
+                          title="Gera e baixa uma imagem PNG de alta resolução a partir deste texto e tabelas em Markdown"
+                        >
+                          <span>🖼️</span>
+                          <span>Gerar Imagem do Markdown (PNG)</span>
+                        </button>
+                      </div>
+
+                      {/* Imagem / Infográfico Gerado (do backend ou gerada a partir do markdown) */}
+                      {(Boolean(msg.image_data_url) || Boolean(generatedImages[msg.id || index])) && (
+                        <div className="my-3 rounded-xl overflow-hidden border border-slate-200 shadow-sm bg-white">
+                          <div className="flex items-center justify-between px-3 py-2 bg-slate-50 border-b border-slate-200">
+                            <span className="text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                              <span>🖼️</span>
+                              <span>Imagem / Infográfico Gerado</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleDownloadImage(
+                                  msg.image_data_url || generatedImages[msg.id || index],
+                                  'infografico_ifes'
+                                )
+                              }
+                              className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors flex items-center gap-1 shadow-xs"
+                            >
+                              <span>⬇️</span>
+                              <span>Baixar Imagem (PNG)</span>
+                            </button>
+                          </div>
+                          <div className="p-3 flex justify-center bg-slate-50/50">
+                            <img
+                              src={msg.image_data_url || generatedImages[msg.id || index]}
+                              alt="Imagem ou infográfico gerado pelo Assistente"
+                              className="max-w-full h-auto rounded-lg border border-slate-200/80 shadow-xs object-contain"
+                            />
+                          </div>
+                        </div>
+                      )}
 
                       {/* Gráficos gerados */}
                       {msg.charts && msg.charts.length > 0 && (

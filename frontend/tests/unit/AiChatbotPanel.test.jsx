@@ -116,7 +116,9 @@ describe('AiChatbotPanel (US2 & US3)', () => {
       expect(screen.getByText('Serra')).toBeDefined();
       expect(screen.getByText(/42 \(70\.0%\)/i)).toBeDefined();
       expect(screen.getByRole('button', { name: /fixar no dashboard/i })).toBeDefined();
-      expect(screen.getByRole('button', { name: /baixar imagem/i })).toBeDefined();
+      expect(screen.getAllByRole('button', { name: /baixar imagem/i })[0]).toBeDefined();
+      expect(screen.getByRole('button', { name: /gerar imagem do markdown/i })).toBeDefined();
+      expect(screen.getByAltText(/imagem ou infográfico gerado/i)).toBeDefined();
     });
   });
 

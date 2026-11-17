@@ -390,10 +390,11 @@ Esquema e entidades disponíveis: {notes:?}.
 DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
 1. Responda SEMPRE em português claro, profissional e estruturado com Markdown.
 2. Formate SEMPRE tabelas comparativas e resumos em tabelas Markdown com colunas (ex: '| Categoria | Quantidade | Percentual |') para facilitar a leitura.
-3. SEMPRE QUE O USUÁRIO SOLICITAR DADOS, DISTRIBUIÇÕES, RANKINGS, TOTAIS, COMPARAÇÕES OU PEDIR GRÁFICOS OU IMAGENS:
-   - Você DEVE incluir pelo menos 1 gráfico no array 'charts' do JSON.
-   - Forneça no array 'items' do gráfico as categorias e valores correspondentes (ex: [ {{\"label\": \"Serra\", \"count\": 25}}, {{\"label\": \"Vitória\", \"count\": 18}} ]).
-   - O campo 'items' permite que a interface gere imediatamente o gráfico visual e a imagem PNG de alta resolução para download!
+3. GERAÇÃO DE IMAGENS E GRÁFICOS:
+   - SEMPRE QUE O USUÁRIO SOLICITAR 'imagem', 'img', 'infográfico', 'gráfico', 'tabela' ou pedir dados quantitativos ou visuais:
+     Você DEVE OBRIGATORIAMENTE incluir pelo menos 1 gráfico no array 'charts'.
+     No array 'items' do gráfico, forneça os rótulos e contagens numéricas exatas.
+     Isso permite que a interface gere imediatamente o gráfico visual e a imagem PNG de alta resolução para download!
 4. NUNCA exponha dados sensíveis como CPFs ou e-mails pessoais.
 5. Retorne SEMPRE a resposta estritamente em formato JSON válido:
 {{
@@ -650,13 +651,79 @@ pub fn evaluate_charts_and_infographic(
         });
     }
 
-    let image_data_url = evaluated_charts.first().map(|c| {
-        generate_svg_infographic(
+    let image_data_url = if let Some(c) = evaluated_charts.first().filter(|c| !c.items.is_empty()) {
+        Some(generate_svg_infographic(
             &c.title,
             c.subtitle.as_deref(),
             &c.items,
-        )
-    });
+        ))
+    } else {
+        // Fallback: se não houver gráficos especificados ou válidos, gera infográfico geral da aba
+        let fallback_items = match scope {
+            "horizon-v2" => {
+                let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
+                let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
+                let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
+                let fell_count: i64 = conn.query_row("SELECT COUNT(*) FROM fellowships", [], |r| r.get(0)).unwrap_or(0);
+                vec![
+                    ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Bolsas".into(), count: fell_count as usize, secondary_value: None, formatted_value: Some(fell_count.to_string()), percentage: 0.0 },
+                ]
+            }
+            "horizon" => {
+                let init_count: i64 = conn.query_row("SELECT COUNT(*) FROM initiatives", [], |r| r.get(0)).unwrap_or(0);
+                let art_count: i64 = conn.query_row("SELECT COUNT(*) FROM articles", [], |r| r.get(0)).unwrap_or(0);
+                let res_count: i64 = conn.query_row("SELECT COUNT(*) FROM researchers", [], |r| r.get(0)).unwrap_or(0);
+                vec![
+                    ChartItem { label: "Iniciativas".into(), count: init_count as usize, secondary_value: None, formatted_value: Some(init_count.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Artigos".into(), count: art_count as usize, secondary_value: None, formatted_value: Some(art_count.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Pesquisadores".into(), count: res_count as usize, secondary_value: None, formatted_value: Some(res_count.to_string()), percentage: 0.0 },
+                ]
+            }
+            "src" => {
+                let acoes: i64 = conn.query_row("SELECT COUNT(*) FROM src_acoes", [], |r| r.get(0)).unwrap_or(0);
+                let parts: i64 = conn.query_row("SELECT COUNT(*) FROM src_participacoes", [], |r| r.get(0)).unwrap_or(0);
+                vec![
+                    ChartItem { label: "Ações de Extensão".into(), count: acoes as usize, secondary_value: None, formatted_value: Some(acoes.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Participações".into(), count: parts as usize, secondary_value: None, formatted_value: Some(parts.to_string()), percentage: 0.0 },
+                ]
+            }
+            "egressos" => {
+                let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_files", [], |r| r.get(0)).unwrap_or(0);
+                let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_rows", [], |r| r.get(0)).unwrap_or(0);
+                vec![
+                    ChartItem { label: "Arquivos de Egressos".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Linhas Processadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
+                ]
+            }
+            "egressos-dados" => {
+                let files: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_files", [], |r| r.get(0)).unwrap_or(0);
+                let rows: i64 = conn.query_row("SELECT COUNT(*) FROM egressos_dados_rows", [], |r| r.get(0)).unwrap_or(0);
+                vec![
+                    ChartItem { label: "Tabelas Canônicas".into(), count: files as usize, secondary_value: None, formatted_value: Some(files.to_string()), percentage: 0.0 },
+                    ChartItem { label: "Linhas Analisadas".into(), count: rows as usize, secondary_value: None, formatted_value: Some(rows.to_string()), percentage: 0.0 },
+                ]
+            }
+            _ => Vec::new(),
+        };
+
+        if !fallback_items.is_empty() {
+            let total: usize = fallback_items.iter().map(|i| i.count).sum();
+            let items: Vec<ChartItem> = fallback_items.into_iter().map(|mut it| {
+                if total > 0 { it.percentage = (it.count as f64 / total as f64) * 100.0; }
+                it
+            }).collect();
+            Some(generate_svg_infographic(
+                &format!("Visão Geral dos Dados - {scope}"),
+                Some("Indicadores Quantitativos da Base Local"),
+                &items,
+            ))
+        } else {
+            None
+        }
+    };
 
     (evaluated_charts, image_data_url)
 }
