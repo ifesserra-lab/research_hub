@@ -788,13 +788,16 @@ pub fn save_gemini_token(
     model: Option<&str>,
 ) -> Result<GeminiTokenStatusView, AppError> {
     let token = token.trim();
-    if token.is_empty() {
-        return Err(AppError::SyncConfig(
-            "Chave de API do Gemini não pode ficar vazia.".into(),
-        ));
-    }
     let mut file = load_config(data_dir)?;
-    file.gemini_token = Some(token.to_string());
+    if token.is_empty() {
+        if file.gemini_token.is_none() {
+            return Err(AppError::SyncConfig(
+                "Chave de API do Gemini não pode ficar vazia.".into(),
+            ));
+        }
+    } else {
+        file.gemini_token = Some(token.to_string());
+    }
     let resolved = resolve_gemini_model(model);
     file.gemini_model = Some(resolved.to_string());
     save_config(data_dir, &file)?;
@@ -922,6 +925,12 @@ mod tests {
         let loaded = gemini_token_status(d.path()).unwrap();
         assert_eq!(loaded, saved);
 
+        // Atualizar apenas o modelo com token vazio preserva a chave salva
+        let updated_model_only = save_gemini_token(d.path(), "", Some("gemini-3.5-flash-lite")).unwrap();
+        assert!(updated_model_only.has_token);
+        assert_eq!(updated_model_only.token_hint.as_deref(), Some("abcd"));
+        assert_eq!(updated_model_only.model, "gemini-3.5-flash-lite");
+
         // O token completo nunca aparece na view
         let json = serde_json::to_string(&loaded).unwrap();
         assert!(!json.contains("AIzaSy1234567890abcd"));
@@ -931,6 +940,10 @@ mod tests {
         let after_remove = gemini_token_status(d.path()).unwrap();
         assert!(!after_remove.has_token);
         assert!(after_remove.token_hint.is_none());
+
+        // Tentar salvar token vazio sem token previo falha
+        let err_empty = save_gemini_token(d.path(), "   ", Some("gemini-3.8-flash"));
+        assert!(err_empty.is_err());
     }
 
     #[test]

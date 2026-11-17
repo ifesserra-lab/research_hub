@@ -323,7 +323,7 @@ const ROUTES = [
     invoke('gemini_token_status')],
 
   [/^\/gemini\/token$/, 'POST', (_m, b) =>
-    invoke('gemini_save_token', { token: b.token, model: b.model ?? null })],
+    invoke('gemini_save_token', { token: b?.token ?? '', model: b?.model ?? null })],
 
   [/^\/gemini\/token$/, 'DELETE', () =>
     invoke('gemini_remove_token')],

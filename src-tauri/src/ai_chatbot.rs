@@ -466,7 +466,7 @@ pub async fn call_gemini_api(
     ctx: &WorkspaceAiContext,
     msg_text: &str,
 ) -> Result<(String, Vec<GeminiChartProposal>), AppError> {
-    let model = crate::sync_domain::resolve_gemini_model(Some(model));
+    let resolved_model = crate::sync_domain::resolve_gemini_model(Some(model));
     let token = token.trim();
     let system_prompt = format!(
         "Você é o assistente inteligente de IA analítica de dados do ResearchHub (Portal do Professor IFES Serra).
@@ -513,17 +513,10 @@ DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
     );
 
     let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(90))
-        .connect_timeout(std::time::Duration::from_secs(20))
+        .timeout(std::time::Duration::from_secs(45))
+        .connect_timeout(std::time::Duration::from_secs(15))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
-
-    let endpoint = format!(
-        "{}/v1beta/models/{}:generateContent?key={}",
-        base_url.trim_end_matches('/'),
-        model,
-        token
-    );
 
     let req_body = serde_json::json!({
         "contents": [
@@ -548,64 +541,106 @@ DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
         }
     });
 
-    let resp = client
-        .post(&endpoint)
-        .header("x-goog-api-key", token)
-        .header("Content-Type", "application/json")
-        .json(&req_body)
-        .send()
-        .await
-        .map_err(|e| AppError::Network(sanitize_reqwest_err(&e)))?;
+    // Constrói lista ordenada e sem duplicatas de modelos candidatos para fallback transparente
+    let mut candidate_models: Vec<&str> = Vec::new();
+    candidate_models.push(resolved_model);
 
-    let status = resp.status();
-    if !status.is_success() {
-        if status.as_u16() == 429 {
-            return Err(AppError::AiChatbot(
-                "Limite de requisições excedido na sua conta Google Gemini (HTTP 429). Tente novamente mais tarde.".into(),
-            ));
+    let fallbacks: &[&str] = if resolved_model.contains("lite") {
+        &[
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.8-flash",
+            "gemini-3.7-flash",
+        ]
+    } else {
+        &[
+            "gemini-3.7-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.8-flash",
+        ]
+    };
+
+    for &f in fallbacks {
+        if !candidate_models.contains(&f) {
+            candidate_models.push(f);
         }
-
-        if status.as_u16() == 503 {
-            // Se o modelo 3.8 está enfrentando pico temporário de alta demanda, tenta fallback automático para gemini-3.7-flash
-            if model == "gemini-3.8-flash" {
-                let fallback_endpoint = format!(
-                    "{}/v1beta/models/gemini-3.7-flash:generateContent?key={}",
-                    base_url.trim_end_matches('/'),
-                    token
-                );
-                if let Ok(fallback_resp) = client
-                    .post(&fallback_endpoint)
-                    .header("x-goog-api-key", token)
-                    .header("Content-Type", "application/json")
-                    .json(&req_body)
-                    .send()
-                    .await
-                {
-                    if fallback_resp.status().is_success() {
-                        return parse_gemini_response(fallback_resp).await;
-                    }
-                }
-            }
-
-            return Err(AppError::AiChatbot(format!(
-                "O modelo '{model}' está enfrentando alta demanda temporária nos servidores do Google (HTTP 503). Você pode trocar para o 'Gemini 3.7 Flash' ou 'Gemini 3.5 Flash Lite' no botão '🔑 Token Gemini' para atendimento imediato."
-            )));
-        }
-
-        let body: serde_json::Value = resp.json().await.unwrap_or_default();
-        let msg = body
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("Falha ao processar resposta do Gemini.");
-        return Err(AppError::AiChatbot(format!(
-            "Erro do Gemini (HTTP {}): {}",
-            status.as_u16(),
-            msg
-        )));
     }
 
-    parse_gemini_response(resp).await
+    let mut last_err = None;
+    let mut had_503 = false;
+
+    for candidate in &candidate_models {
+        let endpoint = format!(
+            "{}/v1beta/models/{}:generateContent?key={}",
+            base_url.trim_end_matches('/'),
+            candidate,
+            token
+        );
+
+        let send_res = client
+            .post(&endpoint)
+            .header("x-goog-api-key", token)
+            .header("Content-Type", "application/json")
+            .json(&req_body)
+            .send()
+            .await;
+
+        match send_res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_success() {
+                    return parse_gemini_response(resp).await;
+                }
+
+                if status.as_u16() == 429 {
+                    return Err(AppError::AiChatbot(
+                        "Limite de requisições excedido na sua conta Google Gemini (HTTP 429). Tente novamente mais tarde.".into(),
+                    ));
+                }
+
+                if status.as_u16() == 503 {
+                    had_503 = true;
+                    // Continua automaticamente para o próximo modelo do cluster
+                    continue;
+                }
+
+                if status.as_u16() == 404 {
+                    // Modelo descontinuado ou não encontrado na conta, tenta o próximo
+                    continue;
+                }
+
+                let body: serde_json::Value = resp.json().await.unwrap_or_default();
+                let msg = body
+                    .get("error")
+                    .and_then(|e| e.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("Falha ao processar resposta do Gemini.");
+                return Err(AppError::AiChatbot(format!(
+                    "Erro do Gemini (HTTP {}): {}",
+                    status.as_u16(),
+                    msg
+                )));
+            }
+            Err(e) => {
+                last_err = Some(sanitize_reqwest_err(&e));
+                continue;
+            }
+        }
+    }
+
+    if had_503 {
+        Err(AppError::AiChatbot(format!(
+            "Os modelos do Gemini consultados ({}) estão enfrentando alta demanda temporária nos servidores do Google (HTTP 503). Por favor, aguarde alguns instantes e tente novamente.",
+            candidate_models.join(", ")
+        )))
+    } else {
+        Err(AppError::AiChatbot(last_err.unwrap_or_else(|| {
+            "Não foi possível obter resposta de nenhum dos modelos disponíveis do Gemini.".into()
+        })))
+    }
 }
 
 async fn parse_gemini_response(
@@ -1399,5 +1434,61 @@ mod tests {
         assert_eq!(history[1].charts.len(), 1);
         assert_eq!(history[1].charts[0].title, "Projetos por Campus");
         assert!(history[1].image_data_url.is_some());
+    }
+
+    #[tokio::test]
+    async fn gemini_chat_fallback_transparente_em_caso_de_503() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let conn = open_in_memory().unwrap();
+
+        // 1. O modelo 3.5-flash-lite retorna 503
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-3.5-flash-lite:generateContent"))
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&server)
+            .await;
+
+        // 2. O fallback gemini-3.1-flash-lite responde com 200 OK
+        let mock_gemini_resp = serde_json::json!({
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {
+                                "text": serde_json::to_string(&serde_json::json!({
+                                    "answer_markdown": "Resposta obtida com sucesso via modelo de fallback.",
+                                    "charts": []
+                                })).unwrap()
+                            }
+                        ]
+                    }
+                }
+            ]
+        });
+
+        Mock::given(method("POST"))
+            .and(path("/v1beta/models/gemini-3.1-flash-lite:generateContent"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(mock_gemini_resp))
+            .mount(&server)
+            .await;
+
+        let history = send_ai_chat_message(
+            &conn,
+            "horizon-v2",
+            "Consulta analítica com fallback",
+            false,
+            Some(&server.uri()),
+            "valid_token",
+            Some("gemini-3.5-flash-lite"),
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[1].role, "assistant");
+        assert!(history[1].content.contains("Resposta obtida com sucesso via modelo de fallback."));
     }
 }

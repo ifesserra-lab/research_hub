@@ -1029,12 +1029,16 @@ pub fn gemini_token_status(
 pub fn gemini_save_token(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
-    token: String,
+    token: Option<String>,
     model: Option<String>,
 ) -> Result<crate::sync_domain::GeminiTokenStatusView, AppError> {
     state.require_session()?;
     let data_dir = app_data_dir(&app)?;
-    crate::sync_domain::save_gemini_token(&data_dir, &token, model.as_deref())
+    crate::sync_domain::save_gemini_token(
+        &data_dir,
+        token.as_deref().unwrap_or(""),
+        model.as_deref(),
+    )
 }
 
 #[tauri::command(async)]

@@ -77,6 +77,48 @@ describe('GeminiTokenDialog (US1)', () => {
     expect(onTokenChanged).toHaveBeenCalled();
   });
 
+  it('updates preferred model without retyping token when hasToken is true', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      has_token: true,
+      token_hint: 'abcd',
+      model: 'gemini-3.5-flash-lite',
+    });
+    const onTokenChanged = vi.fn();
+
+    render(
+      <GeminiTokenDialog
+        isOpen={true}
+        onClose={vi.fn()}
+        hasToken={true}
+        tokenHint="abcd"
+        model="gemini-3.8-flash"
+        onTokenChanged={onTokenChanged}
+      />
+    );
+
+    const select = screen.getByLabelText(/modelo de ia preferencial/i);
+    fireEvent.change(select, { target: { value: 'gemini-3.5-flash-lite' } });
+
+    const saveButton = screen.getByRole('button', { name: /salvar modelo/i });
+    expect(saveButton.disabled).toBe(false);
+    fireEvent.click(saveButton);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/gemini/token', {
+        method: 'POST',
+        body: JSON.stringify({
+          token: undefined,
+          model: 'gemini-3.5-flash-lite',
+        }),
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/modelo preferencial salvo com sucesso/i)).toBeDefined();
+    });
+    expect(onTokenChanged).toHaveBeenCalled();
+  });
+
   it('tests active token and displays model and status message', async () => {
     mockApiFetch.mockResolvedValueOnce({
       valid: true,

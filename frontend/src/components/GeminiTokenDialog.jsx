@@ -2,12 +2,12 @@ import React, { useState } from 'react';
 import { apiFetch } from '../services/api.js';
 
 export const GEMINI_AVAILABLE_MODELS = [
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra-rápido, baixíssima latência e sem fila)' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite (Ultra-rápido, alta disponibilidade)' },
+  { id: 'gemini-flash-lite-latest', label: 'Gemini Flash Lite Latest (Versão contínua mais recente)' },
   { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Recomendado - Mais recente e inteligente)' },
-  { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash (Alta estabilidade e sem picos de demanda)' },
-  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra-rápido, baixíssima latência)' },
-  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Geração 4, alta performance)' },
-  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio profundo)' },
-  { id: 'gemini-3.8-flash-cyber', label: 'Gemini 3.8 Flash Cyber (Foco em código e segurança)' },
+  { id: 'gemini-3.7-flash', label: 'Gemini 3.7 Flash (Equilíbrio de raciocínio e velocidade)' },
+  { id: 'gemini-3.1-pro-preview', label: 'Gemini 3.1 Pro Preview (Raciocínio profundo analítico)' },
 ];
 
 export default function GeminiTokenDialog({
@@ -33,7 +33,7 @@ export default function GeminiTokenDialog({
   async function handleSaveToken(e) {
     if (e) e.preventDefault();
     const token = tokenInput.trim();
-    if (!token) {
+    if (!token && !hasToken) {
       setMessage({
         type: 'error',
         text: 'Informe a chave de API do Gemini.',
@@ -48,12 +48,12 @@ export default function GeminiTokenDialog({
     try {
       await apiFetch('/gemini/token', {
         method: 'POST',
-        body: JSON.stringify({ token, model: selectedModel }),
+        body: JSON.stringify({ token: token || undefined, model: selectedModel }),
       });
       setTokenInput('');
       setMessage({
         type: 'success',
-        text: 'Chave do Gemini salva com sucesso.',
+        text: token ? 'Chave do Gemini salva com sucesso.' : 'Modelo preferencial salvo com sucesso.',
       });
       if (typeof onTokenChanged === 'function') {
         onTokenChanged();
@@ -279,10 +279,10 @@ export default function GeminiTokenDialog({
               </button>
               <button
                 type="submit"
-                disabled={busy || !tokenInput.trim()}
+                disabled={busy || (!tokenInput.trim() && !hasToken)}
                 className="px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 text-white font-medium text-sm rounded-lg transition-colors shadow-sm"
               >
-                {busy ? 'Salvando…' : 'Salvar chave'}
+                {busy ? 'Salvando…' : hasToken && !tokenInput.trim() ? 'Salvar modelo' : 'Salvar chave'}
               </button>
             </div>
           </form>
