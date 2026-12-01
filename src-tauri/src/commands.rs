@@ -197,6 +197,8 @@ pub fn import_canonical_zip(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::import::ImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -227,7 +229,6 @@ pub fn import_canonical_zip(
 
     // Own connection: the import runs for seconds and must not hold the lock
     // the interface uses (FR-013).
-    state.require_session()?;
     let mut conn = state.etl_connection()?;
     let summary = crate::import::import_archive(&mut conn, &bytes, &data_dir, |t| {
         let _ = app.emit("import://progress", t);
@@ -249,6 +250,8 @@ pub fn export_canonical_zip(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::export::ExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -266,7 +269,6 @@ pub fn export_canonical_zip(
     let data_dir = app_data_dir(&app)?;
     let original = std::fs::read(data_dir.join(crate::import::ORIGINAL_ARCHIVE)).ok();
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let (bytes, tables, preserved) =
         crate::export::build_archive(&conn, original.as_deref(), |t| {
@@ -289,6 +291,8 @@ pub fn import_horizon_v2_zip(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::import::ImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -316,7 +320,6 @@ pub fn import_horizon_v2_zip(
     let bytes = std::fs::read(&chosen)?;
     let data_dir = app_data_dir(&app)?;
 
-    state.require_session()?;
     let mut conn = state.etl_connection()?;
     let summary = crate::import::import_horizon_v2_archive(&mut conn, &bytes, &data_dir, |t| {
         let _ = app.emit("horizon-v2-import://progress", t);
@@ -331,6 +334,8 @@ pub fn export_horizon_v2_zip(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::export::ExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -348,7 +353,6 @@ pub fn export_horizon_v2_zip(
     let data_dir = app_data_dir(&app)?;
     let original = std::fs::read(data_dir.join(crate::import::HORIZON_V2_ORIGINAL_ARCHIVE)).ok();
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let (bytes, tables, preserved) =
         crate::export::build_horizon_v2_archive(&conn, original.as_deref(), |t| {
@@ -374,6 +378,8 @@ pub fn import_src_json(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::src_domain::SrcImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -395,7 +401,6 @@ pub fn import_src_json(
     let text = std::fs::read_to_string(&chosen)?;
     let data_dir = app_data_dir(&app)?;
 
-    state.require_session()?;
     let _ = app.emit("src-import://progress", "carregando consolidado");
     let mut conn = state.etl_connection()?;
     let summary = crate::src_domain::import(&mut conn, &text, &data_dir)?;
@@ -411,6 +416,8 @@ pub fn export_src_json(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::src_domain::SrcExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri_plugin_dialog::DialogExt;
 
     let target = match app
@@ -424,7 +431,6 @@ pub fn export_src_json(
         None => return Ok(None),
     };
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let json = crate::src_domain::export(&conn)?;
     std::fs::write(&target, json)?;
@@ -1777,4 +1783,39 @@ pub fn delete_custom_chart(
     state.require_session()?;
     let conn = state.db()?;
     crate::analytics::delete_custom_chart(&conn, id)
+}
+
+#[cfg(test)]
+mod tests {
+    /// SEP-031 B-07 / FR-012: nenhum comando abre um diálogo do sistema de
+    /// arquivos nem lê um arquivo escolhido pelo usuário antes de verificar a
+    /// sessão. Os comandos dependem do runtime do Tauri (diálogo nativo), então a
+    /// ordem é verificada no próprio fonte — o mesmo recurso que o registry usa
+    /// para conferir as páginas do frontend.
+    #[test]
+    fn session_is_checked_before_any_file_dialog_or_user_file_read() {
+        let source = include_str!("commands.rs");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let triggers = [".dialog()", "std::fs::read(&chosen)", "std::fs::read_to_string(&chosen)"];
+        let mut offenders = Vec::new();
+
+        for chunk in source.split("#[tauri::command").skip(1) {
+            let name = chunk
+                .split("fn ")
+                .nth(1)
+                .and_then(|s| s.split('(').next())
+                .unwrap_or("?")
+                .trim();
+            let first_trigger = triggers.iter().filter_map(|t| chunk.find(t)).min();
+            let Some(trigger_at) = first_trigger else { continue };
+            let gate_at = ["require_session()", "require_egressos_dados_session()"]
+                .iter()
+                .filter_map(|g| chunk.find(g))
+                .min();
+            if gate_at.map_or(true, |g| g > trigger_at) {
+                offenders.push(name.to_string());
+            }
+        }
+        assert!(offenders.is_empty(), "abrem diálogo/leem arquivo antes da sessão: {offenders:?}");
+    }
 }

@@ -1,4 +1,5 @@
-CARGO := $(HOME)/.cargo/bin/cargo
+# The cargo on PATH (rustup or the distro package); override with `make CARGO=...`.
+CARGO ?= cargo
 
 # Terminals launched from a snap (VS Code, some emulators) export an
 # LD_LIBRARY_PATH, XDG_DATA_DIRS and GSETTINGS_SCHEMA_DIR pointing at
@@ -26,9 +27,12 @@ dev run:
 	cd src-tauri && $(RUN) $(CARGO) tauri dev
 
 ## Full suite: Rust core + frontend bridge.
+## `cargo test` embeds frontend/dist (generate_context!), so the frontend is
+## built first — on a clean clone the Rust suite would not even compile.
 test:
-	cd src-tauri && $(RUN) $(CARGO) test
 	cd frontend && npm test
+	cd frontend && npm run build
+	cd src-tauri && $(RUN) $(CARGO) test
 
 ## Native installers for the current platform.
 bundle:

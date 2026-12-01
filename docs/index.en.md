@@ -2,7 +2,7 @@
 
 **High-performance desktop** tool for academic and extensionist data curation, sanitization, and linking.
 
-Research Hub was engineered as a single-process, **offline-first** desktop application: no background servers, no open network ports, no Python runtime dependency, and an embedded single-file SQLite database.
+Research Hub was engineered as a single-process, **offline-first** desktop application: no background servers, no open network ports, no Python runtime dependency, and an embedded single-file SQLite database. Network traffic happens only when the curator triggers a remote feature: GitHub synchronization or the AI Assistant (Google Gemini).
 
 ---
 
@@ -27,7 +27,7 @@ Research Hub was engineered as a single-process, **offline-first** desktop appli
 - **Frontend**: [Astro 4](https://astro.build/) + [React 18](https://react.dev/) + [Tailwind CSS 3](https://tailwindcss.com/) (statically compiled and embedded into the binary)
 - **Format Handling**: `serde_json`, `zip-rs`, `arrow-rs` / `parquet-rs`
 - **Remote Synchronization**: `reqwest` with pure `rustls-tls` and GitHub Git Data API integration
-- **Security & Cryptography**: `bcrypt` for local authentication and `0600` POSIX file permissions for local tokens
+- **Security & Cryptography**: `bcrypt` for local authentication; tokens in `sync_config.json` with `0600` permissions on Linux
 
 ---
 
@@ -36,21 +36,33 @@ Research Hub was engineered as a single-process, **offline-first** desktop appli
 Research Hub features a **multi-project selector** (`/projects`) to switch between distinct curation workflows with complete isolation:
 
 ### 1. Horizon Project (Academic Curation)
-Manages the 15 canonical relational tables from the DataLake:
+Manages the 15 canonical relational tables from the DataLake, in two isolated tabs: **Horizon** (new canonical version) and **Horizon Legacy** (previous base, preserved):
 *Researchers, Students, Research Groups, Initiatives, Awards, Scientific Productions, Knowledge Areas, Advisees, Organizations, Professional Activities, Campuses, Proficiencies, Scholarships, Languages, and Articles*.
 
 Relational columns store serialized JSON arrays, enabling direct read access in big data pipelines without requiring intermediary bridge tables.
+
+**Duplicate merge**: the kept record receives the given name (or title, for articles, productions and awards) and the duplicates' link lists without repetition; the duplicates are removed and every reference to them in other tables is redirected to the kept record, in a single transaction. Merges with fewer than two records, repeated records, or on entities without a name or title are refused without changing anything. Merging creates no snapshot and cannot be undone from the interface.
 
 ### 2. SRC Project (Extension & Teaching)
 Manages the consolidated Extension & Teaching file (`src_consolidado.json`):
 - **Actions**: Process number, title, nature, type, coordinator, funding, and thematic area.
 - **Nested Participations**: Dedicated editor for target audiences and execution teams.
-- **Strict Privacy**: Participant personal identifiable information (CPF, email) is kept strictly local, with architectural blocks preventing remote transmission.
+- **Personal Data**: participant data (CPF, email, names) stays on the curator's machine, **except when the curator uploads the file to GitHub**: since v1.6.0 (SEP-038) SRC upload is enabled and sends the full JSON, including this data. Upload only to private repositories authorized to handle it (LGPD).
 
-### 3. GitHub Synchronization
+### 3. Egressos Project (Careers & Income)
+The 21 JSON files of the `dados/` folder, one tab per file, with CRUD and optional propagation of changes across tables for alumni and companies. Propagation finds related records by name or label: with homonyms, it may hit the wrong record.
+
+### 4. Egressos — Data Project (Restricted Access)
+The 39 datasets of the `egressos-dados` repository (`alunos.json` and `data/*.json`). Besides the local login, it requires a GitHub token of a member of the `ifesserra-lab` organization, kept in memory only.
+
+### 5. GitHub Synchronization
 - **Remote Download**: Import canonical packages directly via GitHub URLs (raw links or release assets), in public or private repositories with a token.
-- **Atomic Upload**: Send Horizon canonical packages to GitHub via the Git Data API (creates atomic commits directly without cloning).
-- **Secure Local Token**: Personal Access Token stored with strict `0600` POSIX file permissions.
+- **Atomic Upload**: Send Horizon, SRC and Egressos packages via the Git Data API in a single commit. By default the upload creates a **new branch** for review; uploading to an existing branch is also possible.
+- **Local Token**: the Personal Access Token is stored in `sync_config.json`, in plain text, with `0600` permissions on Linux.
+
+### 6. Dashboards, Filters & AI Assistant
+- Analytics dashboards, advanced filters and custom charts (local, never in exported packages) in every tab.
+- **AI Assistant (Google Gemini)**: sends Gemini the question and aggregated counts from the base, not individual records. The numbers in generated charts come from the model's answer and may not match the base.
 
 ---
 
@@ -59,7 +71,7 @@ Manages the consolidated Extension & Teaching file (`src_consolidado.json`):
 ### Supported Operating Systems
 - **Linux**: Ubuntu 22.04+, Debian 12+, Fedora 39+, Arch Linux (x86_64 and aarch64).
 - **Windows**: Windows 10 (1809+) or Windows 11 with WebView2 Runtime.
-- **macOS**: macOS 10.15+ (Catalina or higher), Universal for Intel and Apple Silicon.
+- **macOS**: **not supported** (no automated tests; the project Constitution excludes it). CI builds an experimental `.dmg`.
 
 ### Linux Native Dependencies
 ```bash
@@ -79,14 +91,15 @@ sudo pacman -Syu --needed base-devel curl wget webkit2gtk-4.1 libappindicator-gt
 
 ### Toolchain Requirements
 - **Rust**: 1.77.2+ with `cargo` and `rustc` (`rustup`).
-- **Node.js**: 22.x LTS and `npm` 10+.
-- **Tauri CLI**: `cargo-tauri` (`cargo install tauri-cli --version "^2.0.0"`).
+- **Node.js**: 22.x LTS and `npm` 10+ (Node 25+ also works for tests).
+- **Tauri CLI** (required for `make dev`): `cargo install tauri-cli --version "^2.0.0"`.
 - **Python (Documentation)**: Python 3.10+ with `mkdocs`, `mkdocs-material`, `mkdocs-static-i18n`.
 
 ### Local Storage and Permissions
 - SQLite Database: `~/.local/share/br.edu.ifes.researchhub/hub.db` (Linux) or `%APPDATA%\br.edu.ifes.researchhub\hub.db` (Windows).
-- GitHub Token: `~/.local/share/br.edu.ifes.researchhub/github_token` (POSIX `0600` permissions).
-- No internet access required for standard offline curation.
+- GitHub and Gemini tokens: `sync_config.json` in the same directory, in plain text (POSIX `0600` permissions on Linux).
+- Snapshots: `snapshots/` in the same directory, a database copy before each import; not deleted automatically.
+- No internet access required for local curation. The app connects only to `api.github.com` and `raw.githubusercontent.com` (sync) and `generativelanguage.googleapis.com` (AI Assistant), when triggered.
 
 ---
 
@@ -95,12 +108,12 @@ sudo pacman -Syu --needed base-devel curl wget webkit2gtk-4.1 libappindicator-gt
 Download compiled installers from the [official releases page](https://github.com/thiagodeps/research_hub/releases):
 - `.deb`, `.rpm`, or `.AppImage` on Linux.
 - `.exe` (NSIS) or `.msi` on Windows.
-- `.dmg` or `.app` on macOS.
+- macOS: not supported.
 
 ### Default Credentials
 - **Username**: `admin@admin.com`
 - **Password**: `admin123`
-*(New accounts can be registered locally at `/register`)*
+*(New accounts can be registered locally at `/register`. The default password is not changed automatically and registration is open to anyone with access to the machine.)*
 
 ---
 
@@ -108,8 +121,8 @@ Download compiled installers from the [official releases page](https://github.co
 
 ```bash
 make build         # Install frontend dependencies (npm install)
-make dev           # Run with hot reload (Tauri + Astro)
-make test          # Full test suite: cargo test + vitest
+make dev           # Run with hot reload (requires the Tauri CLI; uses the real database)
+make test          # Full suite: vitest, frontend build and cargo test
 make bundle        # Generate native desktop installers
 make docker-bundle # Build Linux installers in an Ubuntu 24.04 container (output in dist/)
 ```

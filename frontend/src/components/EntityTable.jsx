@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import MergeModal from './MergeModal';
 import LinkModal from './LinkModal';
 import ProjectStatusBadge from './ProjectStatusBadge';
@@ -6,7 +6,14 @@ import ProjectStatusBadge from './ProjectStatusBadge';
 export default function EntityTable({ entities, entityName, columns, fields = [], sortCol, sortOrder, onSort, onEdit, onDelete, onMerge, onLink }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const [showMerge, setShowMerge] = useState(false);
+  // SEP-031 FR-005: sem coluna de nome ou título não há fusão a oferecer.
+  const shown = [...columns, ...fields.map((f) => f.name)];
+  const resolverField = ['name', 'title'].find((c) => shown.includes(c)) || null;
   const [linkParent, setLinkParent] = useState(null);
+
+  // B-03: toda nova listagem (página, busca, filtro, ordenação, deleção) zera a
+  // seleção — a fusão só alcança registros visíveis.
+  useEffect(() => { setSelectedIds([]); }, [entities]);
 
   if (!entities || entities.length === 0) {
     return <p>Nenhum registro encontrado.</p>;
@@ -50,7 +57,7 @@ export default function EntityTable({ entities, entityName, columns, fields = []
 
   return (
     <div className="mt-4">
-      <div className="mb-4">
+      {resolverField && <div className="mb-4">
         <button 
           className="px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md disabled:bg-slate-300 disabled:cursor-not-allowed hover:bg-indigo-700 transition-colors"
           disabled={selectedIds.length < 2} 
@@ -58,11 +65,12 @@ export default function EntityTable({ entities, entityName, columns, fields = []
         >
           Fundir Selecionados
         </button>
-      </div>
+      </div>}
 
-      {showMerge && (
+      {showMerge && resolverField && (
         <MergeModal 
           entityName={entityName || 'entidades'}
+          resolverField={resolverField}
           selectedIds={selectedIds}
           onMerge={(ids, data) => { onMerge(ids, data); setShowMerge(false); setSelectedIds([]); }}
           onCancel={() => setShowMerge(false)}

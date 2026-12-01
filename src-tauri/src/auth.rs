@@ -7,10 +7,16 @@
 use crate::error::AppError;
 use rusqlite::Connection;
 
+/// Canonical form of a username: trimmed and lowercase (SEP-031 B-06, FR-011).
+/// The same form is used to authenticate, to register and to open the session.
+pub fn canonical_username(username: &str) -> String {
+    username.trim().to_lowercase()
+}
+
 /// Verify against the `admins` table. Unifies the two divergent Python paths,
 /// which look up by `email` in memory and by `username` in SQL.
 pub fn verify_credentials(conn: &Connection, username: &str, password: &str) -> Result<(), AppError> {
-    let normalized = username.trim().to_lowercase();
+    let normalized = canonical_username(username);
     let hash: Option<String> = conn
         .query_row(
             "SELECT hashed_password FROM admins WHERE LOWER(username) = ?1",
@@ -57,7 +63,7 @@ pub fn register_admin(
     password: &str,
     password_confirm: &str,
 ) -> Result<(), AppError> {
-    let normalized_email = email.trim().to_lowercase();
+    let normalized_email = canonical_username(email);
 
     if !is_valid_email(&normalized_email) {
         return Err(AppError::Validation("Formato de email inválido.".into()));

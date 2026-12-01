@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLatestRequest, clampedOffset } from '../hooks/usePaging';
 import { apiFetch } from '../services/api.js';
 import EntityTable from './EntityTable.jsx';
 import EntityForm from './EntityForm.jsx';
@@ -46,7 +47,11 @@ export default function SrcAcoesPage() {
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
   const serializedFilters = serializeFilterSpec(filterSpec);
 
+  // SEP-031 B-05: só a consulta mais recente chega à tela.
+  const beginRequest = useLatestRequest();
+
   const loadData = async () => {
+    const isCurrent = beginRequest();
     try {
       const offset = page * LIMIT;
       let url = `/src/acoes?limit=${LIMIT}&offset=${offset}`;
@@ -54,9 +59,19 @@ export default function SrcAcoesPage() {
       if (sortCol) url += `&sort=${encodeURIComponent(sortCol)}&order=${sortOrder}`;
       if (serializedFilters) url += `&filters=${encodeURIComponent(serializedFilters)}`;
       const res = await apiFetch(url);
-      setData(res.items || []);
-      setTotal(res.total || 0);
+      if (!isCurrent()) return;
+      const items = res.items || [];
+      const newTotal = res.total || 0;
+      // SEP-031 B-02: página vazia além do fim recua para a última válida.
+      const back = clampedOffset({ offset, total: newTotal, limit: LIMIT, itemCount: items.length });
+      if (back !== null) {
+        setPage(back / LIMIT);
+        return;
+      }
+      setData(items);
+      setTotal(newTotal);
     } catch (e) {
+      if (!isCurrent()) return;
       setMessage({ type: 'error', text: e?.message ?? String(e) });
     }
   };
@@ -205,6 +220,8 @@ export default function SrcAcoesPage() {
       {editingItem && (
         <div onChangeCapture={() => setDirty(true)}>
           <EntityForm
+            // SEP-031 B-01: outra ação (ou "Novo Registro") recria o formulário.
+            key={`acao-${editingItem.id ?? 'novo'}`}
             initialData={editingItem}
             fields={FIELDS}
             onSubmit={handleSave}
@@ -215,6 +232,9 @@ export default function SrcAcoesPage() {
           />
           {editingItem?.id && (
             <ParticipacoesEditor
+              // SEP-031 B-01: sem isso, uma participação em edição na ação
+              // anterior seria gravada nela enquanto outra ação está aberta.
+              key={`participacoes-${editingItem.id}`}
               acaoId={editingItem.id}
               vinculo={vinculo}
               onChanged={loadData}
