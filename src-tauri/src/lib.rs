@@ -1,4 +1,5 @@
 pub mod analytics;
+pub mod ai_chatbot;
 pub mod auth;
 pub mod commands;
 pub mod crud;
@@ -151,6 +152,13 @@ pub fn run() {
             commands::github_save_token,
             commands::github_test_token,
             commands::github_remove_token,
+            commands::gemini_token_status,
+            commands::gemini_save_token,
+            commands::gemini_test_token,
+            commands::gemini_remove_token,
+            commands::ai_list_messages,
+            commands::ai_send_message,
+            commands::ai_clear_messages,
             commands::egressos_dados_login,
             commands::egressos_dados_status,
             commands::egressos_dados_logout,
@@ -231,6 +239,11 @@ pub(crate) const ROUTES: &[&str] = &[
     "/horizon/knowledge_areas",
     "/horizon/languages",
     "/horizon/research_productions",
+    "/horizon/assistente",
+    "/dashboard/assistente",
+    "/src/assistente",
+    "/egressos/assistente",
+    "/egressos-dados/assistente",
 ];
 
 #[cfg(test)]
@@ -286,13 +299,13 @@ mod tests {
     /// Guarda contra regressao silenciosa: se uma pagina for adicionada em
     /// `frontend/src/pages/dashboard/` ou `frontend/src/pages/horizon/` sem entrar
     /// em ROUTES, a contagem denuncia.
-    /// SEP-039: raiz + login + projects + dashboard (1 + 15) + horizon (1 + 15) + src (2) + egressos (2) + egressos-dados (2) = 41.
+    /// SEP-042: raiz + login + projects + dashboard (1 + 15 + 1) + horizon (1 + 15 + 1) + src (3) + egressos (3) + egressos-dados (3) = 46.
     #[test]
     fn contagem_de_rotas_bate_com_o_menu_lateral() {
         assert_eq!(
             ROUTES.len(),
-            41,
-            "ROUTES deve cobrir raiz + login + projects + dashboard (16) + horizon (16) + /src (2) + /egressos (2) + /egressos-dados (2)"
+            46,
+            "ROUTES deve cobrir raiz + login + projects + dashboard (17) + horizon (17) + /src (3) + /egressos (3) + /egressos-dados (3)"
         );
     }
 

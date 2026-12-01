@@ -165,8 +165,39 @@ pub struct SyncConfigFile {
     pub version: u32,
     #[serde(default)]
     pub token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_model: Option<String>,
     #[serde(default)]
     pub projects: HashMap<String, ProjectSyncConfig>,
+}
+
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-3.8-flash";
+
+/// Normaliza e resolve o modelo do Gemini para garantir o uso de modelos ativos,
+/// migrando silenciosamente apenas o modelo descontinuado gemini-2.5-flash (404).
+pub fn resolve_gemini_model(model: Option<&str>) -> &str {
+    match model {
+        Some(m) if !m.trim().is_empty() && m.trim() != "gemini-2.5-flash" => {
+            m.trim()
+        }
+        _ => DEFAULT_GEMINI_MODEL,
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GeminiTokenStatusView {
+    pub has_token: bool,
+    pub token_hint: Option<String>,
+    pub model: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct GeminiTokenTestResult {
+    pub valid: bool,
+    pub model: String,
+    pub message: String,
 }
 
 /// Default manual: `version` começa em 1 (o derive daria 0).
@@ -175,6 +206,8 @@ impl Default for SyncConfigFile {
         Self {
             version: default_version(),
             token: None,
+            gemini_token: None,
+            gemini_model: None,
             projects: HashMap::new(),
         }
     }
@@ -733,6 +766,52 @@ pub fn config_view(project: &str, file: &SyncConfigFile) -> Result<SyncConfigVie
     })
 }
 
+/// Constrói a visão pública do token Gemini (FR-001, FR-002: nunca expõe a chave completa).
+pub fn gemini_token_view(file: &SyncConfigFile) -> GeminiTokenStatusView {
+    GeminiTokenStatusView {
+        has_token: file.gemini_token.is_some(),
+        token_hint: token_hint(&file.gemini_token),
+        model: resolve_gemini_model(file.gemini_model.as_deref()).to_string(),
+    }
+}
+
+/// Consulta o status atual do token Gemini a partir de `sync_config.json`.
+pub fn gemini_token_status(data_dir: &Path) -> Result<GeminiTokenStatusView, AppError> {
+    let file = load_config(data_dir)?;
+    Ok(gemini_token_view(&file))
+}
+
+/// Salva ou atualiza a chave do Gemini e o modelo preferencial em `sync_config.json` (permissão `0600`).
+pub fn save_gemini_token(
+    data_dir: &Path,
+    token: &str,
+    model: Option<&str>,
+) -> Result<GeminiTokenStatusView, AppError> {
+    let token = token.trim();
+    let mut file = load_config(data_dir)?;
+    if token.is_empty() {
+        if file.gemini_token.is_none() {
+            return Err(AppError::SyncConfig(
+                "Chave de API do Gemini não pode ficar vazia.".into(),
+            ));
+        }
+    } else {
+        file.gemini_token = Some(token.to_string());
+    }
+    let resolved = resolve_gemini_model(model);
+    file.gemini_model = Some(resolved.to_string());
+    save_config(data_dir, &file)?;
+    Ok(gemini_token_view(&file))
+}
+
+/// Remove a chave do Gemini de `sync_config.json`.
+pub fn remove_gemini_token(data_dir: &Path) -> Result<(), AppError> {
+    let mut file = load_config(data_dir)?;
+    file.gemini_token = None;
+    save_config(data_dir, &file)?;
+    Ok(())
+}
+
 /// Salva o destino de um projeto após validar (regras do data-model.md).
 /// O token e os demais projetos são preservados no arquivo.
 pub fn set_project_config(
@@ -824,6 +903,47 @@ mod tests {
         let loaded = load_config(d.path()).unwrap();
         assert_eq!(loaded, cfg);
         assert_eq!(loaded.project("src").unwrap().repo, "rafaeldeps/src-sync");
+    }
+
+    #[test]
+    fn gemini_config_salva_recarrega_e_remove() {
+        let d = dir();
+        let status_init = gemini_token_status(d.path()).unwrap();
+        assert!(!status_init.has_token);
+        assert_eq!(status_init.model, DEFAULT_GEMINI_MODEL);
+
+        let saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-3.8-flash")).unwrap();
+        assert!(saved.has_token);
+        assert_eq!(saved.token_hint.as_deref(), Some("abcd"));
+        assert_eq!(saved.model, "gemini-3.8-flash");
+
+        // Modelos legados como gemini-2.5-flash são automaticamente migrados para gemini-3.8-flash
+        let legacy_saved = save_gemini_token(d.path(), "AIzaSy1234567890abcd", Some("gemini-2.5-flash")).unwrap();
+        assert_eq!(legacy_saved.model, DEFAULT_GEMINI_MODEL);
+
+        // Recarregar
+        let loaded = gemini_token_status(d.path()).unwrap();
+        assert_eq!(loaded, saved);
+
+        // Atualizar apenas o modelo com token vazio preserva a chave salva
+        let updated_model_only = save_gemini_token(d.path(), "", Some("gemini-3.5-flash-lite")).unwrap();
+        assert!(updated_model_only.has_token);
+        assert_eq!(updated_model_only.token_hint.as_deref(), Some("abcd"));
+        assert_eq!(updated_model_only.model, "gemini-3.5-flash-lite");
+
+        // O token completo nunca aparece na view
+        let json = serde_json::to_string(&loaded).unwrap();
+        assert!(!json.contains("AIzaSy1234567890abcd"));
+
+        // Remover
+        remove_gemini_token(d.path()).unwrap();
+        let after_remove = gemini_token_status(d.path()).unwrap();
+        assert!(!after_remove.has_token);
+        assert!(after_remove.token_hint.is_none());
+
+        // Tentar salvar token vazio sem token previo falha
+        let err_empty = save_gemini_token(d.path(), "   ", Some("gemini-3.8-flash"));
+        assert!(err_empty.is_err());
     }
 
     #[test]

@@ -330,6 +330,86 @@ describe('apiFetch GitHub routing', () => {
   });
 });
 
+// SEP-042: dedicated Gemini AI Token routes (T008)
+describe('apiFetch Gemini Token routing', () => {
+  it('gets gemini token status', async () => {
+    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
+    const res = await apiFetch('/gemini/token');
+    expect(invoke).toHaveBeenCalledWith('gemini_token_status');
+    expect(res).toEqual({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
+  });
+
+  it('saves gemini token and model', async () => {
+    invoke.mockResolvedValue({ has_token: true, token_hint: 'abcd', model: 'gemini-3.8-flash' });
+    await apiFetch('/gemini/token', {
+      method: 'POST',
+      body: JSON.stringify({ token: 'AIza_secret_abcd', model: 'gemini-3.8-flash' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('gemini_save_token', {
+      token: 'AIza_secret_abcd',
+      model: 'gemini-3.8-flash',
+    });
+  });
+
+  it('removes gemini token', async () => {
+    invoke.mockResolvedValue(null);
+    await apiFetch('/gemini/token', {
+      method: 'DELETE',
+    });
+    expect(invoke).toHaveBeenCalledWith('gemini_remove_token');
+  });
+
+  it('tests gemini token connectivity', async () => {
+    invoke.mockResolvedValue({ valid: true, model: 'gemini-3.8-flash', message: 'Conectado' });
+    const result = await apiFetch('/gemini/token/test', {
+      method: 'POST',
+    });
+    expect(invoke).toHaveBeenCalledWith('gemini_test_token');
+    expect(result).toEqual({ valid: true, model: 'gemini-3.8-flash', message: 'Conectado' });
+  });
+});
+
+// SEP-042: dedicated AI Chatbot Assistant routes (T016)
+describe('apiFetch AI Chatbot routing', () => {
+  it('lists messages for a specific scope', async () => {
+    invoke.mockResolvedValue([{ id: 1, scope: 'horizon-v2', role: 'user', content: 'Olá' }]);
+    const res = await apiFetch('/ai/chat?scope=horizon-v2');
+    expect(invoke).toHaveBeenCalledWith('ai_list_messages', { scope: 'horizon-v2' });
+    expect(res).toEqual([{ id: 1, scope: 'horizon-v2', role: 'user', content: 'Olá' }]);
+  });
+
+  it('sends message to chatbot and returns updated history', async () => {
+    invoke.mockResolvedValue([
+      { id: 1, scope: 'horizon-v2', role: 'user', content: 'Quantos projetos?' },
+      { id: 2, scope: 'horizon-v2', role: 'assistant', content: 'Existem 42 projetos.', charts: [] },
+    ]);
+    const res = await apiFetch('/ai/chat', {
+      method: 'POST',
+      body: JSON.stringify({
+        scope: 'horizon-v2',
+        message: 'Quantos projetos?',
+        generate_image: true,
+      }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_send_message', {
+      payload: {
+        scope: 'horizon-v2',
+        message: 'Quantos projetos?',
+        generate_image: true,
+      },
+    });
+    expect(res.length).toBe(2);
+  });
+
+  it('clears messages for a specific scope', async () => {
+    invoke.mockResolvedValue(null);
+    await apiFetch('/ai/chat?scope=horizon-v2', {
+      method: 'DELETE',
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_clear_messages', { scope: 'horizon-v2' });
+  });
+});
+
 // SEP-035: dedicated Egressos commands (T014, T023)
 describe('apiFetch Egressos routing', () => {
   it('routes folder import with explicit path or null for dialog', async () => {

@@ -1,0 +1,18 @@
+---
+import Dashboard from '../../layouts/Dashboard.astro';
+import AiChatbotPanel from '../../components/AiChatbotPanel.jsx';
+---
+
+<Dashboard>
+  <div class="mb-6">
+    <h1 class="text-2xl font-bold text-slate-900 mb-1 flex items-center gap-2">
+      <span>🤖</span>
+      <span>Assistente IA (Gemini) — Horizon Legacy</span>
+    </h1>
+    <p class="text-sm text-slate-600">
+      Converse com a inteligência artificial sobre os dados da base Horizon Legacy, gere gráficos sob demanda e exporte imagens visuais para relatórios.
+    </p>
+  </div>
+
+  <AiChatbotPanel client:load scope="horizon" title="🤖 Assistente IA — Horizon Legacy" />
+</Dashboard>

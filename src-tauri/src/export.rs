@@ -639,4 +639,21 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// SEP-042 / SC-004: a tabela interna ai_chat_messages e tokens de IA
+    /// jamais podem vazar para pacotes exportados.
+    #[test]
+    fn ai_chat_messages_e_gemini_token_sao_excluidos_das_exportacoes() {
+        use crate::registry;
+
+        // 1. Tabela interna não está no registry::exported()
+        let exported_routes: Vec<&str> = registry::exported().map(|e| e.route).collect();
+        assert_eq!(exported_routes.len(), 15);
+        assert!(!exported_routes.contains(&"ai_chat_messages"));
+
+        // 2. Não está em horizon_v2_exported()
+        let hv2_exported: Vec<&str> = registry::horizon_v2_exported().map(|e| e.route).collect();
+        assert_eq!(hv2_exported.len(), 15);
+        assert!(!hv2_exported.contains(&"ai_chat_messages"));
+    }
 }

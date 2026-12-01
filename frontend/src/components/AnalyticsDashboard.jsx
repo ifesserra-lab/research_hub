@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { apiFetch } from '../services/api.js';
 import FilterBuilderBar, { serializeFilterSpec, normalizeFilterColumns } from './FilterBuilderBar.jsx';
 import CustomChartModal from './CustomChartModal.jsx';
+import AiChatbotPanel from './AiChatbotPanel.jsx';
 
 const KPI_TONE_CLASSES = {
   emerald: 'border-emerald-200 bg-emerald-50/60 text-emerald-900',
@@ -262,6 +263,7 @@ export default function AnalyticsDashboard({
     externalFilterSpec || { logic: 'and', rules: [] }
   );
   const [showChartModal, setShowChartModal] = useState(false);
+  const [showAiChatbot, setShowAiChatbot] = useState(true);
 
   useEffect(() => {
     if (externalFilterSpec && Array.isArray(externalFilterSpec.rules)) {
@@ -482,6 +484,36 @@ export default function AnalyticsDashboard({
           ))}
         </div>
       )}
+
+      {/* SEP-042: Assistente de IA Chatbot integrado no Dashboard */}
+      <div className="mt-8 pt-6 border-t border-slate-200">
+        <div className="flex items-center justify-between mb-3">
+          <div className="flex items-center gap-2">
+            <span className="text-xl">🤖</span>
+            <h3 className="text-base font-bold text-slate-800">
+              Assistente IA (Google Gemini)
+            </h3>
+            <span className="text-xs text-slate-400 hidden sm:inline">
+              Perguntas em linguagem natural, geração de gráficos e imagens sobre esta aba
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowAiChatbot((prev) => !prev)}
+            className="text-xs text-blue-600 hover:text-blue-800 font-medium px-2.5 py-1 rounded-lg border border-blue-200 bg-blue-50/60 hover:bg-blue-100 transition-colors"
+          >
+            {showAiChatbot ? 'Recolher Chatbot ▴' : 'Expandir Chatbot ▾'}
+          </button>
+        </div>
+
+        {showAiChatbot && (
+          <AiChatbotPanel
+            scope={inferredScope}
+            compact={true}
+            onCustomChartAdded={() => loadAnalytics()}
+          />
+        )}
+      </div>
 
       <CustomChartModal
         open={showChartModal}

@@ -1,0 +1,18 @@
+---
+import SrcDashboard from '../../layouts/SrcDashboard.astro';
+import AiChatbotPanel from '../../components/AiChatbotPanel.jsx';
+---
+
+<SrcDashboard>
+  <div class="mb-6">
+    <h1 class="text-2xl font-bold text-slate-900 mb-1 flex items-center gap-2">
+      <span>🤖</span>
+      <span>Assistente IA (Gemini) — SRC</span>
+    </h1>
+    <p class="text-sm text-slate-600">
+      Consulte métricas, ações de extensão e participações do SRC com total preservação de privacidade e proteção de dados sensíveis.
+    </p>
+  </div>
+
+  <AiChatbotPanel client:load scope="src" title="🤖 Assistente IA — SRC" />
+</SrcDashboard>

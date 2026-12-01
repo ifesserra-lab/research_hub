@@ -124,9 +124,13 @@ pub struct KpiCard {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ChartItem {
     pub label: String,
+    #[serde(default)]
     pub count: usize,
+    #[serde(default)]
     pub secondary_value: Option<f64>,
+    #[serde(default)]
     pub formatted_value: Option<String>,
+    #[serde(default)]
     pub percentage: f64,
 }
 

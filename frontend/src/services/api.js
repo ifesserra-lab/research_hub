@@ -318,6 +318,35 @@ const ROUTES = [
   [/^\/github\/token\/test$/, 'POST', () =>
     invoke('github_test_token')],
 
+  // SEP-042: Gemini AI Token (FR-001, FR-002)
+  [/^\/gemini\/token$/, 'GET', () =>
+    invoke('gemini_token_status')],
+
+  [/^\/gemini\/token$/, 'POST', (_m, b) =>
+    invoke('gemini_save_token', { token: b?.token ?? '', model: b?.model ?? null })],
+
+  [/^\/gemini\/token$/, 'DELETE', () =>
+    invoke('gemini_remove_token')],
+
+  [/^\/gemini\/token\/test$/, 'POST', () =>
+    invoke('gemini_test_token')],
+
+  // SEP-042: AI Chatbot Assistant (FR-003..FR-009)
+  [/^\/ai\/chat(?:\?.*)?$/, 'GET', (_m, _b, q) =>
+    invoke('ai_list_messages', { scope: q.get('scope') || '' })],
+
+  [/^\/ai\/chat$/, 'POST', (_m, b) =>
+    invoke('ai_send_message', {
+      payload: {
+        scope: b.scope,
+        message: b.message,
+        generate_image: Boolean(b.generate_image),
+      },
+    })],
+
+  [/^\/ai\/chat(?:\?.*)?$/, 'DELETE', (_m, _b, q) =>
+    invoke('ai_clear_messages', { scope: q.get('scope') || '' })],
+
   // SEP-039: dedicated Horizon v2 routes (must precede generic /{entity} routes)
   [/^\/horizon-v2\/import$/, 'POST', (_m, b) =>
     invoke('import_horizon_v2_zip', { path: b?.path ?? null })],
