@@ -39,7 +39,7 @@ zip = { version = "2", default-features = false, features = ["deflate", "bzip2",
 # SEP-034: sincronização com o GitHub. rustls elimina a dependência de OpenSSL
 # (alvos Linux e Windows); "stream" permite baixar em chunks sem carregar 100 MB
 # na memória (research R1).
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "stream", "json"] }
 # Parsing de URLs do GitHub no domínio puro (research R2).
 url = "2"
 # Conteúdo dos blobs da Git Data API (research R3).

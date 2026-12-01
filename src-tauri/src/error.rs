@@ -68,6 +68,10 @@ pub enum AppError {
     #[error("{0}")]
     OrgUnauthorized(String),
 
+    /// SEP-042: erros da API Gemini ou agente de IA.
+    #[error("{0}")]
+    AiChatbot(String),
+
     #[error("{0}")]
     Internal(String),
 }
@@ -101,6 +105,7 @@ impl AppError {
             Self::SyncConfig(_) => "sync_config",
             Self::SyncPolicy(_) => "sync_policy",
             Self::OrgUnauthorized(_) => "org_unauthorized",
+            Self::AiChatbot(_) => "ai_chatbot",
             Self::Internal(_) => "internal",
         }
     }
@@ -133,6 +138,7 @@ mod tests {
     #[test]
     fn kinds_de_sincronizacao_batem_com_o_contrato() {
         assert_eq!(AppError::Network("sem rede".into()).kind(), "network");
+        assert_eq!(AppError::AiChatbot("erro ia".into()).kind(), "ai_chatbot");
         assert_eq!(
             AppError::GithubApi { status: 500, hint: "boom".into() }.kind(),
             "github_api"

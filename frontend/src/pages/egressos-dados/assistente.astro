@@ -1,0 +1,18 @@
+---
+import EgressosDadosDashboard from '../../layouts/EgressosDadosDashboard.astro';
+import AiChatbotPanel from '../../components/AiChatbotPanel.jsx';
+---
+
+<EgressosDadosDashboard>
+  <div class="mb-6">
+    <h1 class="text-2xl font-bold text-slate-900 mb-1 flex items-center gap-2">
+      <span>🤖</span>
+      <span>Assistente IA (Gemini) — Egressos — Dados</span>
+    </h1>
+    <p class="text-sm text-slate-600">
+      Analise o catálogo de tabelas analíticas de Egressos — Dados em linguagem natural com preservação de colunas privadas.
+    </p>
+  </div>
+
+  <AiChatbotPanel client:load scope="egressos-dados" title="🤖 Assistente IA — Egressos — Dados" />
+</EgressosDadosDashboard>
