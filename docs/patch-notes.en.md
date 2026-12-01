@@ -4,7 +4,36 @@ Complete history of versions, enhancements, bug fixes, and new features in **Res
 
 ---
 
-## v1.5.0 (Current — Egressos Data Workspace, 21-Table CRUD & Directory GitHub Sync)
+## Unreleased (branch `fix/031-merge-integrity`)
+
+### Record Merge (SEP-031: B-04, B-04b, B-09)
+- The resolved field follows the entity (name or title); previously, merging articles, productions and awards deleted the duplicates without applying the given title.
+- The duplicates' link lists are joined into the kept record's, without repetition.
+- References to the duplicates in other tables are redirected to the kept record; previously they were left orphaned in the exported package.
+- Merges with fewer than two records, repeated records or no resolved field are refused without changing anything.
+
+### Curation Workflow (SEP-031: B-01 to B-07)
+- The edit form shows and saves the open record; previously, opening another record with the form open saved the previous record's data into it.
+- The merge selection is cleared on every new listing; search always shows the latest query's result; pagination moves back to the last valid page after deletions.
+- The session stores the canonical username and is checked before opening file dialogs.
+- The same fixes apply to the SRC (including the participations editor), Egressos and Egressos — Data screens.
+
+### Build
+- `make` uses the `cargo` on PATH; `make test` builds the frontend before `cargo test`; Vitest tests work on Node 25+.
+
+---
+
+## v1.6.0 (Features 036–042)
+- **Egressos — Data (SEP-036, SEP-037)**: tab with the 39 datasets of the `egressos-dados` repository, restricted to members of the `ifesserra-lab` GitHub organization.
+- **Upload branches and SRC upload (SEP-038)**: uploads create a new branch by default or target a chosen branch; SRC upload, previously blocked, is now enabled and sends the full JSON, including personal data.
+- **Horizon and Horizon Legacy (SEP-039)**: both bases coexist in isolated tabs and tables.
+- **Analytics dashboards and project status indicator (SEP-040)**, with the `linkedin_url` column for people.
+- **Advanced filters and custom charts (SEP-041)** in all 5 tabs.
+- **AI Assistant with Google Gemini (SEP-042)** in all 5 tabs.
+
+---
+
+## v1.5.0 (Egressos Data Workspace, 21-Table CRUD & Directory GitHub Sync)
 *Source Branch: `035-egressos-data-workspace`*
 
 ### Egressos Project (SEP-035)
@@ -33,7 +62,7 @@ Complete history of versions, enhancements, bug fixes, and new features in **Res
 - **Remote Export Download**: Direct import of canonical packages from GitHub URLs (public or private repositories with a configured Personal Access Token). Supports direct raw file URLs (`raw.githubusercontent.com`) and GitHub release assets.
 - **Atomic Export Upload**: Send the Horizon canonical package directly to GitHub branches via the Git Data API (creates atomic commits directly without needing to clone the repository).
 - **Secure Token Management**: Local storage of GitHub Personal Access Token (PAT) in a dedicated file with strict POSIX `0600` permissions. Interactive modal with token validation, scope checking, token masking, and zero-trace removal.
-- **Privacy Protection Policy (PII)**: Strict block on sending SRC project data to remote repositories, ensuring that participant CPFs and emails are never exposed to cloud repositories.
+- **Privacy Protection Policy (PII)**: Block on sending SRC project data to remote repositories. *Revoked in v1.6.0 (SEP-038), which enabled SRC upload.*
 - **Operational Limits and Safety**: Supports package transfers of up to 100 MB with pre-validation of file size and automated safety snapshots prior to any database replacement.
 - **Leak Audit**: 100% of error flows audited — tokens and personal data never leak into logs, error messages, or telemetry.
 
@@ -77,6 +106,8 @@ Complete history of versions, enhancements, bug fixes, and new features in **Res
 - Search input with direct numeric ID search support across all Horizon entities.
 
 ### Critical Curation Workflow Fixes (SEP-031)
+> **Note:** these fixes were specified in this version but never reached the code. They were implemented only in branch `fix/031-merge-integrity` (see "Unreleased"). B-08 was resolved by SEP-032.
+
 - **B-01**: Fixed stale state in edit form when switching between different records.
 - **B-02**: Automatic pagination repositioning to the last valid page upon deleting the last record on a page.
 - **B-03**: Automatic clearing of merge selections after deletions, searches, or page changes.
