@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLatestRequest, clampedOffset } from '../hooks/usePaging';
 import { apiFetch } from '../services/api';
 import EntityTable from './EntityTable';
 import EntityForm from './EntityForm';
@@ -23,7 +24,11 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
   const totalPages = Math.max(1, Math.ceil(total / limit));
   const serializedFilters = serializeFilterSpec(filterSpec);
 
+  // B-05: só a resposta da consulta mais recente pode chegar à tela.
+  const beginRequest = useLatestRequest();
+
   const loadData = async () => {
+    const isCurrent = beginRequest();
     try {
       const offset = page * limit;
       let url = `${apiPrefix}/${entity}?limit=${limit}&offset=${offset}`;
@@ -32,8 +37,18 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
       if (serializedFilters) url += `&filters=${encodeURIComponent(serializedFilters)}`;
       
       const res = await apiFetch(url, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }});
-      setData(res.items || []);
-      setTotal(res.total || 0);
+      if (!isCurrent()) return;
+      const items = res.items || [];
+      const newTotal = res.total || 0;
+      // B-02: uma página além do fim (ex.: depois de apagar o último registro
+      // dela) recua para a última página válida, que dispara a nova consulta.
+      const back = clampedOffset({ offset: page * limit, total: newTotal, limit, itemCount: items.length });
+      if (back !== null) {
+        setPage(back / limit);
+        return;
+      }
+      setData(items);
+      setTotal(newTotal);
     } catch (e) {
       console.error(e);
     }
@@ -170,6 +185,9 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
       
       {editingItem && (
         <EntityForm 
+          // B-01: outro registro (ou "Novo Registro") recria o formulário, que
+          // senão manteria os valores do registro aberto antes.
+          key={editingItem.id ?? 'novo'}
           initialData={editingItem} 
           fields={fields} 
           basePath={basePath}

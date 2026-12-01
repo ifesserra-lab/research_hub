@@ -86,7 +86,8 @@ impl AppState {
     }
 
     pub fn open_session(&self, username: &str) -> Result<(), AppError> {
-        *self.session.lock()? = Some(Session { username: username.to_string() });
+        let username = crate::auth::canonical_username(username);
+        *self.session.lock()? = Some(Session { username });
         Ok(())
     }
 
@@ -175,6 +176,15 @@ mod tests {
 
         s.close_session().unwrap();
         assert!(matches!(s.require_session(), Err(AppError::Unauthenticated)));
+    }
+
+    /// SEP-031 B-06 / FR-011: a sessão guarda a forma canônica do usuário
+    /// (sem espaços, em minúsculas), a mesma usada na autenticação.
+    #[test]
+    fn session_username_is_canonical() {
+        let s = state();
+        s.open_session("  Admin@ADMIN.com ").unwrap();
+        assert_eq!(s.require_session().unwrap().username, "admin@admin.com");
     }
 
     #[test]
