@@ -28,3 +28,7 @@ src-tauri/gen/
 dist/
 site/
 src-tauri/tests/fixtures/src_consolidado_grande.json
+
+# Dados locais sensíveis (PII: matrícula, sexo, nascimento, cota) — nunca versionar
+dados-locais/
+listagem_*.xlsx
