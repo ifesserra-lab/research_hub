@@ -65,16 +65,16 @@ const QUICK_GROUPS = [
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>ResearchHub — Egressos Dados (ifesserra-lab)</title>
   </head>
-  <body class="m-0 font-sans antialiased bg-slate-50 text-slate-900 flex min-h-screen">
-    <div class="w-72 bg-slate-900 text-white flex flex-col min-h-screen shrink-0">
-      <div class="p-6 border-b border-slate-800 flex items-center gap-3">
+  <body class="m-0 font-sans antialiased bg-slate-50 text-slate-900 flex h-screen overflow-hidden">
+    <div class="w-72 bg-slate-900 text-white flex flex-col h-screen shrink-0">
+      <div class="shrink-0 p-6 border-b border-slate-800 flex items-center gap-3">
         <img src="/logo-icon.svg" alt="ResearchHub Logo" class="w-7 h-7" />
         <div>
           <h2 class="text-xl font-bold tracking-tight">ResearchHub</h2>
           <p class="text-xs text-emerald-400 font-mono">egressos-dados • ifesserra-lab</p>
         </div>
       </div>
-      <nav class="flex-1 px-4 py-4 overflow-y-auto space-y-4">
+      <nav class="flex-1 min-h-0 px-4 py-4 overflow-y-auto space-y-4">
         <ul class="space-y-1">
           <li>
             <a
@@ -131,7 +131,7 @@ const QUICK_GROUPS = [
           </div>
         ))}
       </nav>
-      <div class="p-4 border-t border-slate-800 space-y-1">
+      <div class="p-4 border-t border-slate-800 space-y-1 shrink-0">
         <a
           href="/projects"
           id="trocar-projeto"
@@ -148,7 +148,7 @@ const QUICK_GROUPS = [
         </a>
       </div>
     </div>
-    <div class="flex-1 p-8 overflow-auto">
+    <div class="flex-1 min-w-0 p-8 overflow-auto">
       <div class="max-w-7xl mx-auto">
         <slot />
       </div>
