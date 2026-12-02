@@ -53,7 +53,7 @@ Manages the consolidated Extension & Teaching file (`src_consolidado.json`):
 The 21 JSON files of the `dados/` folder, one tab per file, with CRUD and optional propagation of changes across tables for alumni and companies. Propagation finds related records by name or label: with homonyms, it may hit the wrong record.
 
 ### 4. Egressos — Data Project (Restricted Access)
-The 39 datasets of the `egressos-dados` repository (`alunos.json` and `data/*.json`). Besides the local login, it requires a GitHub token of a member of the `ifesserra-lab` organization, kept in memory only.
+The 39 datasets of the `egressos-dados` repository (`alunos.json` and `data/*.json`). Besides the local login, it requires a GitHub token of a member of the `ifesserra-lab` organization, kept in memory only. It includes the **Scholarship holders × Quota** page (SEP-043), which crosses locally imported enrollment listings with the Horizon v2 scholarship holders and shows aggregate counts only, with small-cell suppression; the data never leaves the machine.
 
 ### 5. GitHub Synchronization
 - **Remote Download**: Import canonical packages directly via GitHub URLs (raw links or release assets), in public or private repositories with a token.

@@ -3,6 +3,7 @@ import { apiFetch } from '../services/api.js';
 import EgressosDadosTablesPage from './EgressosDadosTablesPage.jsx';
 import EgressosDadosDataControl from './EgressosDadosDataControl.jsx';
 import AnalyticsDashboard from './AnalyticsDashboard.jsx';
+import ListagensCotaPage from './ListagensCotaPage.jsx';
 
 export default function EgressosDadosWorkspace({ mode = '', children = null }) {
   const [loading, setLoading] = useState(true);
@@ -93,6 +94,21 @@ export default function EgressosDadosWorkspace({ mode = '', children = null }) {
     } finally {
       setSubmitting(false);
     }
+  }
+
+  // SEP-043: a sessão da organização expirou durante uma chamada da página — volta ao gate.
+  function handleUnauthorized(err) {
+    setAuthStatus({
+      authorized: false,
+      login: null,
+      organization: 'ifesserra-lab',
+      token_hint: null,
+    });
+    setWorkspaceInfo(null);
+    setError({
+      message: err?.message || 'Sessão da organização ifesserra-lab expirada.',
+      kind: err?.kind || 'org_unauthorized',
+    });
   }
 
   async function handleLogout() {
@@ -261,6 +277,16 @@ export default function EgressosDadosWorkspace({ mode = '', children = null }) {
           >
             Controle de Dados & Sync
           </a>
+          <a
+            href="/egressos-dados/listagens"
+            className={`px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors ${
+              mode === 'listagens'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            Bolsistas × Cota
+          </a>
           <button
             type="button"
             onClick={handleLogout}
@@ -276,6 +302,8 @@ export default function EgressosDadosWorkspace({ mode = '', children = null }) {
         children
       ) : mode === 'tables' ? (
         <EgressosDadosTablesPage />
+      ) : mode === 'listagens' ? (
+        <ListagensCotaPage onUnauthorized={handleUnauthorized} />
       ) : mode === 'controle' ? (
         <>
           <AnalyticsDashboard endpoint="/egressos-dados/analytics" />

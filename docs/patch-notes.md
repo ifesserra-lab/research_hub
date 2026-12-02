@@ -4,6 +4,16 @@ Histórico completo de versões, melhorias, correções de bugs e novas funciona
 
 ---
 
+## Não lançado (branch `043-listagens-cota`)
+
+### Bolsistas × Cota × Sexo (SEP-043)
+- Nova página `/egressos-dados/listagens`, atrás da sessão `egressos-dados`: importa as listagens de matrícula (`.xlsx`) de uma pasta local e cruza com os bolsistas do Horizon v2.
+- Mostra só contagens agregadas: condição de cota por sexo, cotistas por macrocategoria e forma de ingresso, com cobertura do cruzamento e filtro por tipo de bolsa.
+- Células com poucas pessoas são suprimidas (`< 5` ou `x`), inclusive as que permitiriam deduzir o valor pelos totais.
+- Tela de revisão dos bolsistas não vinculados (sem matrículas) e opção "Limpar dados importados".
+
+---
+
 ## Não lançado (branch `fix/031-merge-integrity`)
 
 ### Fusão de Registros (SEP-031: B-04, B-04b, B-09)

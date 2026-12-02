@@ -3210,3 +3210,69 @@ mod tests {
         assert_eq!(ed_filtered.total_rows, 1);
     }
 }
+
+/// SEP-043 (T076, R14): `lc_*` não é escopo nem entidade de gráficos
+/// personalizados.
+#[cfg(test)]
+mod lc_exclusao {
+    use super::*;
+    use crate::listagens_cota::fixtures::{
+        semear_sentinelas_lc, SENTINELA_LC_COTA, SENTINELA_LC_NOME,
+    };
+
+    fn entrada(scope: &str, entity: &str, group_by: &str) -> NewCustomChartInput {
+        NewCustomChartInput {
+            scope: scope.into(),
+            entity: entity.into(),
+            title: "Teste".into(),
+            group_by: group_by.into(),
+            metric: "count".into(),
+            metric_field: None,
+            kind: "bar".into(),
+            filter_logic: "and".into(),
+            filters: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn grafico_personalizado_sobre_lc_nao_gera_secao_com_dados() {
+        let conn = crate::db::open_in_memory().unwrap();
+        semear_sentinelas_lc(&conn);
+        for (scope, entity, col) in [
+            ("listagens-cota", "lc_matriculas", "cota"),
+            ("listagens-cota", "lc_pessoas", "nome_normalizado"),
+            ("horizon-v2", "lc_matriculas", "cota"),
+            ("egressos-dados", "lc_pessoas", "nome_normalizado"),
+        ] {
+            // `create_custom_chart` só guarda a configuração; a seção é que
+            // nunca pode ser gerada a partir de `lc_*`.
+            let cfg = match create_custom_chart(&conn, &entrada(scope, entity, col)) {
+                Ok(cfg) => cfg,
+                Err(_) => continue,
+            };
+            let secao = compute_custom_chart_section(&conn, &cfg, &FilterSpec::default());
+            // Erro, ou seção vazia: nunca com dados das listagens.
+            if let Ok(sec) = secao {
+                let json = serde_json::to_string(&sec).unwrap();
+                assert!(!json.contains(SENTINELA_LC_NOME), "{scope}/{entity}");
+                assert!(!json.contains(SENTINELA_LC_COTA), "{scope}/{entity}");
+                assert!(!json.contains("MATSENTINELA"), "{scope}/{entity}");
+            }
+        }
+    }
+
+    #[test]
+    fn nenhum_escopo_lista_entidades_ou_colunas_lc() {
+        for scope in ["horizon-v2", "horizon", "src", "egressos", "egressos-dados", "listagens-cota"] {
+            let json = serde_json::to_string(
+                &available_entities_for_scope(scope)
+                    .iter()
+                    .map(|e| (e.entity.clone(), e.label.clone(), e.columns.clone()))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+            assert!(!json.contains("lc_"), "{scope} expõe lc_*");
+        }
+        assert!(available_entities_for_scope("listagens-cota").is_empty());
+    }
+}

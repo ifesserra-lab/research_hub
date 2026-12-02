@@ -101,6 +101,7 @@ Gerencia os conjuntos de dados analíticos e longitudinais do portal **Egressos*
 Aba `/egressos-dados` com os **39 datasets JSON** do repositório `egressos-dados` (`alunos.json` na raiz e `data/*.json`), com CRUD, importação e exportação de pasta e sincronização própria com o GitHub.
 - **Acesso restrito**: além do login local, exige um Personal Access Token do GitHub de membro ativo da organização `ifesserra-lab`. O token fica só na memória e é descartado no logout.
 - O cadastro de alunos contém dados pessoais (marcado como PII na interface).
+- **Bolsistas × Cota (SEP-043)**: página `/egressos-dados/listagens` que cruza as listagens de matrícula (planilhas `.xlsx`, uma por semestre) com os bolsistas do Horizon v2 e mostra **apenas contagens agregadas** por condição de cota e sexo, macrocategoria de cota e forma de ingresso. Requer a sessão `egressos-dados` e **indisponível offline: exige a sessão da organização; o processamento é todo local** (o aplicativo não envia esses dados a lugar nenhum, nem ao Assistente de IA). As planilhas são importadas de uma pasta local, por convenção `dados-locais/listagens/`, que está no `.gitignore`. Contagens pequenas são suprimidas (`< 5`, `x`) para evitar identificação, e "Limpar dados importados" apaga tudo do banco local.
 
 ### 5. Sincronização com GitHub
 - **Download Remoto**: Importe pacotes canônicos (ZIP do Horizon, JSON do SRC ou os **21 arquivos JSON do diretório `dados/` do Egressos**) diretamente informando o repositório/URL do GitHub.
@@ -317,6 +318,7 @@ chmod +x ResearchHub_*.AppImage
 - **Build**: `make` usa o `cargo` do PATH; `make test` compila o frontend antes do `cargo test`; testes do Vitest funcionam no Node 25+.
 
 ### v1.6.0 (Features 036–042)
+- **Bolsistas × Cota (SEP-043)**: página de contagens agregadas de bolsistas por cota e sexo, a partir de listagens de matrícula locais, com supressão de células pequenas.
 - **Egressos — Dados (SEP-036, SEP-037)**: aba com os 39 datasets do repositório `egressos-dados`, acesso restrito a membros da organização `ifesserra-lab` no GitHub, CRUD, importação/exportação e sincronização.
 - **Branches no upload e upload do SRC (SEP-038)**: o upload cria uma nova branch por padrão ou envia para uma branch escolhida; o upload do SRC, antes bloqueado, foi liberado e envia o JSON completo, com dados pessoais.
 - **Horizon (nova versão canônica) e Horizon Legacy (SEP-039)**: as duas bases convivem em abas e tabelas isoladas.

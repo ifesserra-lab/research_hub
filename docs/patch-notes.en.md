@@ -4,6 +4,16 @@ Complete history of versions, enhancements, bug fixes, and new features in **Res
 
 ---
 
+## Unreleased (branch `043-listagens-cota`)
+
+### Scholarship holders × Quota × Sex (SEP-043)
+- New page `/egressos-dados/listagens`, behind the `egressos-dados` session: imports the enrollment listings (`.xlsx`) from a local folder and crosses them with the Horizon v2 scholarship holders.
+- Shows aggregate counts only: quota status by sex, quota holders by macro-category and admission route, with matching coverage and a scholarship-type filter.
+- Cells with few people are suppressed (`< 5` or `x`), including those that would let the value be deduced from the totals.
+- Review screen for unmatched holders (no enrollment numbers shown) and a "Clear imported data" option.
+
+---
+
 ## Unreleased (branch `fix/031-merge-integrity`)
 
 ### Record Merge (SEP-031: B-04, B-04b, B-09)

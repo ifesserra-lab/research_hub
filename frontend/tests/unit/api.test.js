@@ -7,7 +7,7 @@ const listen = vi.fn();
 vi.mock('@tauri-apps/api/core', () => ({ invoke: (...args) => invoke(...args) }));
 vi.mock('@tauri-apps/api/event', () => ({ listen: (...args) => listen(...args) }));
 
-const { apiFetch, onSyncProgress, onHorizonV2ImportProgress } = await import('../../src/services/api.js');
+const { apiFetch, onSyncProgress, onHorizonV2ImportProgress, onListagensCotaImportProgress } = await import('../../src/services/api.js');
 
 beforeEach(() => {
   invoke.mockReset();
@@ -1017,3 +1017,64 @@ describe('apiFetch SEP-041 filters and custom charts routing', () => {
 
 
 
+
+describe('SEP-043 listagens-cota routes', () => {
+  it('maps status', async () => {
+    invoke.mockResolvedValue({ carregado: false });
+    await apiFetch('/listagens-cota/status');
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_status');
+  });
+
+  it('maps import with selecao and null defaults', async () => {
+    invoke.mockResolvedValue(null);
+    await apiFetch('/listagens-cota/import', {
+      method: 'POST',
+      body: JSON.stringify({ selecao: 'pasta' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_import', { paths: null, selecao: 'pasta' });
+    invoke.mockClear();
+    await apiFetch('/listagens-cota/import', {
+      method: 'POST',
+      body: JSON.stringify({ paths: ['/x'] }),
+    });
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_import', { paths: ['/x'], selecao: null });
+    invoke.mockClear();
+    await apiFetch('/listagens-cota/import', { method: 'POST' });
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_import', { paths: null, selecao: null });
+  });
+
+  it('maps view with filtro and limiar, nulls when absent', async () => {
+    invoke.mockResolvedValue({ estado: 'ok' });
+    await apiFetch('/listagens-cota/view?filtro=remunerada&limiar=7');
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_get_view', { filtro: 'remunerada', limiar: 7 });
+    invoke.mockClear();
+    await apiFetch('/listagens-cota/view');
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_get_view', { filtro: null, limiar: null });
+  });
+
+  it('maps review with filtro and situacao, nulls when absent', async () => {
+    invoke.mockResolvedValue([]);
+    await apiFetch('/listagens-cota/review?filtro=todas&situacao=ambiguo');
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_list_review', { filtro: 'todas', situacao: 'ambiguo' });
+    invoke.mockClear();
+    await apiFetch('/listagens-cota/review');
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_list_review', { filtro: null, situacao: null });
+  });
+
+  it('maps clear', async () => {
+    invoke.mockResolvedValue({ arquivos_removidos: 1 });
+    await apiFetch('/listagens-cota/data', { method: 'DELETE' });
+    expect(invoke).toHaveBeenCalledWith('listagens_cota_clear');
+  });
+
+  it('listens to the import progress event', async () => {
+    const handler = vi.fn();
+    listen.mockImplementation((_e, cb) => {
+      cb({ payload: { fase: 'lendo', arquivos_feitos: 1, arquivos_total: 2 } });
+      return Promise.resolve(() => {});
+    });
+    await onListagensCotaImportProgress(handler);
+    expect(listen).toHaveBeenCalledWith('listagens-cota-import://progress', expect.any(Function));
+    expect(handler).toHaveBeenCalledWith({ fase: 'lendo', arquivos_feitos: 1, arquivos_total: 2 });
+  });
+});

@@ -2879,3 +2879,35 @@ mod tests {
         assert_eq!(del.deleted, 1);
     }
 }
+
+/// SEP-043 (T075, R14): a exportação/sync de Egressos — Dados nunca leva `lc_*`.
+#[cfg(test)]
+mod lc_exclusao {
+    use super::*;
+    use crate::listagens_cota::fixtures::{
+        semear_sentinelas_lc, SENTINELA_LC_COTA, SENTINELA_LC_NOME,
+    };
+    use tempfile::TempDir;
+
+    #[test]
+    fn export_files_in_memory_ignora_as_tabelas_lc() {
+        let mut conn = crate::db::open_in_memory().unwrap();
+        let src_dir = TempDir::new().unwrap();
+        let app_dir = TempDir::new().unwrap();
+        write_synthetic_egressos_dados_repo(src_dir.path()).unwrap();
+        import_dir(&mut conn, src_dir.path(), app_dir.path(), |_| {}).unwrap();
+
+        let sem = export_files_in_memory(&conn).unwrap();
+        semear_sentinelas_lc(&conn);
+        let com = export_files_in_memory(&conn).unwrap();
+        assert_eq!(sem, com, "a exportação mudou com lc_* populadas");
+
+        for (caminho, bytes) in &com {
+            assert!(!caminho.contains("lc_"), "arquivo lc_*: {caminho}");
+            let texto = String::from_utf8_lossy(bytes);
+            assert!(!texto.contains(SENTINELA_LC_NOME), "{caminho}");
+            assert!(!texto.contains(SENTINELA_LC_COTA), "{caminho}");
+            assert!(!texto.contains("MATSENTINELA"), "{caminho}");
+        }
+    }
+}
