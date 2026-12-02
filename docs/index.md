@@ -53,7 +53,7 @@ Gerencia o arquivo consolidado de Extensão e Ensino (`src_consolidado.json`):
 Os 21 arquivos JSON da pasta `dados/`, com uma aba por arquivo, CRUD e propagação opcional de alterações entre tabelas para egressos e empresas. A propagação encontra os registros relacionados pelo nome ou rótulo: com homônimos, pode atingir o registro errado.
 
 ### 4. Projeto Egressos — Dados (Acesso Restrito)
-Os 39 datasets do repositório `egressos-dados` (`alunos.json` e `data/*.json`). Além do login local, exige um token do GitHub de membro da organização `ifesserra-lab`, mantido só na memória.
+Os 39 datasets do repositório `egressos-dados` (`alunos.json` e `data/*.json`). Além do login local, exige um token do GitHub de membro da organização `ifesserra-lab`, mantido só na memória. Inclui a página **Bolsistas × Cota** (SEP-043), que cruza listagens de matrícula importadas localmente com os bolsistas do Horizon v2 e exibe apenas contagens agregadas, com supressão de células pequenas; os dados nunca saem da máquina.
 
 ### 5. Sincronização com GitHub
 - **Download Remoto**: Importe pacotes canônicos diretamente via URLs do GitHub (links raw ou releases), em repositórios públicos ou privados com token.
