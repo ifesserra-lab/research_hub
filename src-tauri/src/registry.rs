@@ -244,6 +244,51 @@ pub fn exported() -> impl Iterator<Item = &'static EntityDef> {
     ENTITIES.iter().filter(|e| e.exported)
 }
 
+/// SEP-043: dados sensíveis das listagens de matrícula. Seção própria —
+/// nenhum `by_*_route` a resolve e nada aqui é exportado (FR-024, FR-027).
+pub const LISTAGENS_COTA_ENTITIES: &[EntityDef] = &[
+    EntityDef {
+        route: "lc_arquivos",
+        table: "lc_arquivos",
+        columns: &[
+            "id", "nome_arquivo", "ano", "semestre", "linhas_lidas", "linhas_validas",
+            "linhas_rejeitadas", "avisos_json", "importado_em",
+        ],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_pessoas",
+        table: "lc_pessoas",
+        columns: &["id", "chave", "nome_normalizado"],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_matriculas",
+        table: "lc_matriculas",
+        columns: &[
+            "matricula", "pessoa_id", "curso", "situacao", "sexo", "forma_ingresso", "cota",
+            "periodo_mais_recente",
+        ],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_matricula_periodos",
+        table: "lc_matricula_periodos",
+        columns: &["matricula", "periodo"],
+        search_column: None,
+        exported: false,
+    },
+];
+
+/// As 4 tabelas `lc_*` (a remoção em cascata cobre a ordem); usado por
+/// `limpar` e pela higienização de cópias de snapshot.
+pub fn listagens_cota_tables() -> impl Iterator<Item = &'static str> {
+    LISTAGENS_COTA_ENTITIES.iter().map(|e| e.table)
+}
+
 /// SEP-039: Isolated entity catalog (`hv2_*` SQLite tables) for the new Horizon tab.
 pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
@@ -393,9 +438,121 @@ pub fn horizon_v2_exported() -> impl Iterator<Item = &'static EntityDef> {
     HORIZON_V2_ENTITIES.iter().filter(|e| e.exported)
 }
 
+/// Columns holding a JSON list of links (SEP-031 FR-004, B-04b).
+///
+/// On merge, the duplicates' lists are added to the primary's without repeating
+/// a link. `academic_education` and `enrichment` are records, not links, so they
+/// stay out: the primary's value prevails, like any common field.
+pub const LINK_LIST_COLUMNS: &[&str] = &[
+    "initiatives",
+    "research_groups",
+    "knowledge_areas",
+    "articles",
+    "advisorships",
+    "members",
+    "leaders",
+    "team",
+];
+
+/// One column of `from` that points at records of `target` (SEP-031 FR-016).
+///
+/// The value's shape is read at runtime: a JSON list of objects, a single object
+/// or a bare identifier. `key` is the object field holding the id; `label` is the
+/// field that repeats the target's name/title and follows the merge's resolved
+/// value. Bare identifiers ignore both.
+pub struct Reference {
+    pub target: &'static str,
+    pub from: &'static str,
+    pub column: &'static str,
+    pub key: &'static str,
+    pub label: Option<&'static str>,
+}
+
+const fn link(target: &'static str, from: &'static str, column: &'static str, label: &'static str) -> Reference {
+    Reference { target, from, column, key: "id", label: Some(label) }
+}
+
+const fn id_column(target: &'static str, from: &'static str, column: &'static str) -> Reference {
+    Reference { target, from, column, key: "id", label: None }
+}
+
+/// Every reference between canonical entities, checked against
+/// `exports_canonical.zip` on 2026-12-01: each column below hits its target's ids
+/// 100%. Same routes in Legacy and Horizon v2, so one list serves both.
+///
+/// Deliberately absent:
+/// - `researchers/students.advisorships`: those ids are sub-advisorships nested
+///   inside `advisorships.advisorships`, not rows of the `advisorships` table.
+/// - person links when merging `students`: student ids are a subset of
+///   researcher ids (one person space), so people are redirected only when the
+///   `researchers` table is merged.
+pub const REFERENCES: &[Reference] = &[
+    // articles
+    link("articles", "researchers", "articles", "title"),
+    link("articles", "students", "articles", "title"),
+    // initiatives
+    link("initiatives", "researchers", "initiatives", "name"),
+    link("initiatives", "students", "initiatives", "name"),
+    id_column("initiatives", "initiatives", "parent_id"),
+    // research groups
+    link("groups", "researchers", "research_groups", "name"),
+    link("groups", "students", "research_groups", "name"),
+    link("groups", "initiatives", "research_group", "name"),
+    // knowledge areas
+    link("knowledge_areas", "researchers", "knowledge_areas", "name"),
+    link("knowledge_areas", "students", "knowledge_areas", "name"),
+    link("knowledge_areas", "groups", "knowledge_areas", "name"),
+    link("knowledge_areas", "initiatives", "knowledge_areas", "name"),
+    // campuses: every `campus` object, plus the bare ids
+    link("campuses", "researchers", "campus", "name"),
+    link("campuses", "students", "campus", "name"),
+    link("campuses", "articles", "campus", "name"),
+    link("campuses", "groups", "campus", "name"),
+    link("campuses", "initiatives", "campus", "name"),
+    link("campuses", "advisorships", "campus", "name"),
+    link("campuses", "awards", "campus", "name"),
+    link("campuses", "organizations", "campus", "name"),
+    link("campuses", "fellowships", "campus", "name"),
+    link("campuses", "proficiencies", "campus", "name"),
+    link("campuses", "professional_activities", "campus", "name"),
+    link("campuses", "knowledge_areas", "campus", "name"),
+    link("campuses", "languages", "campus", "name"),
+    link("campuses", "research_productions", "campus", "name"),
+    id_column("campuses", "groups", "campus_id"),
+    id_column("campuses", "campuses", "parent_id"),
+    // organizations
+    id_column("organizations", "groups", "organization_id"),
+    link("organizations", "groups", "organization", "name"),
+    id_column("organizations", "initiatives", "organization_id"),
+    link("organizations", "initiatives", "organization", "name"),
+    id_column("organizations", "campuses", "organization_id"),
+    id_column("organizations", "professional_activities", "organization_id"),
+    // languages
+    id_column("languages", "proficiencies", "language_id"),
+    // people
+    id_column("researchers", "awards", "researcher_id"),
+    id_column("researchers", "proficiencies", "researcher_id"),
+    id_column("researchers", "professional_activities", "researcher_id"),
+    link("researchers", "groups", "members", "name"),
+    link("researchers", "groups", "leaders", "name"),
+    Reference { target: "researchers", from: "initiatives", column: "team", key: "person_id", label: Some("person_name") },
+];
+
+/// References pointing at `route`, in declaration order.
+pub fn references_to(route: &str) -> impl Iterator<Item = &'static Reference> + '_ {
+    REFERENCES.iter().filter(move |r| r.target == route)
+}
+
 impl EntityDef {
     pub fn has_column(&self, name: &str) -> bool {
         self.columns.contains(&name)
+    }
+
+    /// Field the merge dialog resolves (SEP-031 FR-003/FR-005): `name` when the
+    /// entity has one, `title` otherwise, none when it has neither — and then
+    /// merge is not offered.
+    pub fn resolver_column(&self) -> Option<&'static str> {
+        ["name", "title"].into_iter().find(|c| self.has_column(c))
     }
 
     /// Canonical table name inside `exports_canonical.zip` (`{canonical_table}_canonical.json`).
@@ -416,6 +573,84 @@ impl EntityDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEP-043 T004 (R14, FR-027): as tabelas lc_* são dados sensíveis — nenhuma
+    /// rota as resolve e nenhuma é exportada.
+    #[test]
+    fn listagens_cota_tables_are_never_routed_nor_exported() {
+        let tabelas = ["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"];
+        for t in tabelas {
+            assert!(by_route(t).is_err(), "{t} resolvida por by_route");
+            assert!(by_horizon_v2_route(t).is_err(), "{t} resolvida por by_horizon_v2_route");
+            assert!(by_src_route(t).is_err(), "{t} resolvida por by_src_route");
+            assert!(exported().all(|e| e.table != t));
+            assert!(horizon_v2_exported().all(|e| e.table != t));
+        }
+        let declaradas: Vec<_> = listagens_cota_tables().collect();
+        assert_eq!(declaradas, tabelas);
+        assert!(LISTAGENS_COTA_ENTITIES.iter().all(|e| !e.exported));
+    }
+
+    /// SEP-031 FR-003/FR-005 (B-04): o campo resolvido da fusão é "name" quando a
+    /// entidade o tem, "title" caso contrário, e nenhum quando não há nenhum dos dois.
+    #[test]
+    fn resolver_column_is_name_then_title_then_none() {
+        let r = |route| by_route(route).unwrap().resolver_column();
+        assert_eq!(r("researchers"), Some("name"));
+        assert_eq!(r("groups"), Some("name"));
+        assert_eq!(r("articles"), Some("title"));
+        assert_eq!(r("awards"), Some("title"));
+        assert_eq!(r("research_productions"), Some("title"));
+        assert_eq!(r("proficiencies"), None);
+        assert_eq!(r("professional_activities"), None);
+    }
+
+    /// SEP-031 FR-016: toda referência declarada aponta para rotas e colunas que
+    /// existem nas DUAS famílias (Legacy e Horizon v2) — o registry é a fonte única.
+    #[test]
+    fn every_reference_names_real_routes_and_columns_in_both_families() {
+        for lookup in [by_route as fn(&str) -> Result<&'static EntityDef, AppError>, by_horizon_v2_route] {
+            for r in REFERENCES {
+                lookup(r.target).unwrap_or_else(|_| panic!("alvo desconhecido: {}", r.target));
+                let from = lookup(r.from).unwrap_or_else(|_| panic!("origem desconhecida: {}", r.from));
+                assert!(
+                    from.has_column(r.column),
+                    "{}.{} declarado em REFERENCES, ausente no registry",
+                    r.from,
+                    r.column
+                );
+            }
+        }
+    }
+
+    /// Toda tabela com coluna `campus` referencia o campus pelo objeto `{id, name}`;
+    /// esquecer uma deixaria vínculos órfãos depois de fundir campi.
+    #[test]
+    fn every_campus_column_is_a_declared_reference_to_campuses() {
+        for def in exported() {
+            if def.has_column("campus") {
+                assert!(
+                    REFERENCES
+                        .iter()
+                        .any(|r| r.target == "campuses" && r.from == def.route && r.column == "campus"),
+                    "{}.campus não está em REFERENCES",
+                    def.route
+                );
+            }
+        }
+    }
+
+    /// SEP-031 FR-004 (B-04b): as colunas de lista de vínculos existem em ao menos
+    /// uma entidade — um nome errado aqui faria a união de vínculos sumir em silêncio.
+    #[test]
+    fn link_list_columns_exist_in_the_registry() {
+        for col in LINK_LIST_COLUMNS {
+            assert!(
+                exported().any(|d| d.has_column(col)),
+                "coluna de vínculo '{col}' não existe em nenhuma entidade"
+            );
+        }
+    }
 
     /// SEP-033 T005 (FR-004/FR-005): rotas SRC NUNCA resolvem no caminho
     /// genérico do Horizon — a separação de projetos é estrutural.

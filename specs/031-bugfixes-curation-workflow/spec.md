@@ -24,6 +24,15 @@
   ser aceito ou recusado? → A: Aceito com pelo menos uma tabela canônica gerenciada; a recusa se
   aplica somente quando nenhuma for encontrada (Opção A).
 
+### Session 2026-12-01 (emenda — integridade referencial da fusão)
+
+- Q: Depois da fusão, o que acontece com os registros de OUTRAS entidades que apontavam para
+  os duplicados removidos? → A: Redirecionar para o registro principal. Toda referência ao
+  identificador absorvido passa a apontar para o principal, sem duplicar um vínculo que já
+  aponte para ele (Opção recomendada na revisão de 2026-12-01).
+- Q: E se a lista de registros a fundir repetir um identificador? → A: Recusar a fusão inteira,
+  sem alterar nada.
+
 ## User Scenarios & Testing *(mandatory)*
 
 <!--
@@ -313,12 +322,23 @@ de todas as entidades permanece idêntica antes e depois.
   ser recusada com mensagem clara, MUST deixar todas as entidades inalteradas e MUST não gerar
   cópia de segurança. Um pacote com pelo menos uma tabela canônica gerenciada é aceito, mesmo
   que parcial — a recusa aplica-se somente ao pacote sem nenhuma tabela gerenciada.
+  *(Substituído pela SEP-032, FR-014: o pacote é recusado quando falta QUALQUER tabela
+  canônica gerenciada, sem apagar nada e sem gerar cópia de segurança. A parte "aceito mesmo
+  que parcial" deixou de valer; o defeito B-08 está resolvido por essa regra mais estrita.)*
 - **FR-014**: As regras desta spec aplicadas ao núcleo do sistema (fusão, importação, sessão)
   MUST residir no processo central; a interface apenas coleta entrada e exibe resultado.
 - **FR-015**: Os fluxos existentes que hoje funcionam (fusão com nome, importação de pacote
   canônico completo, exportação, busca simples) MUST permanecer com o mesmo comportamento
   observável, exceto pelos defeitos declarados abaixo e pelas diferenças esperadas registradas
   nas seções Clarifications e Assumptions.
+- **FR-016** *(emenda 2026-12-01)*: Na mesma transação da fusão, toda referência de outra
+  entidade a um identificador absorvido MUST ser redirecionada ao registro principal — em
+  listas de vínculos, em vínculos únicos (objeto com `id`) e em colunas de identificador
+  (`*_id`, `parent_id`). Numa lista, o vínculo redirecionado MUST não repetir um vínculo ao
+  principal que já exista. As referências cobertas são as declaradas no registry do núcleo
+  (fonte única), verificadas contra o pacote canônico.
+- **FR-017** *(emenda 2026-12-01)*: O núcleo MUST recusar, sem alterar registros, uma fusão
+  com menos de dois identificadores ou com identificadores repetidos.
 
 ### Defeitos preexistentes declarados (escopo explícito de correção)
 
@@ -340,6 +360,10 @@ relação ao comportamento atual:
   pacote, em importação e exportação.
 - **B-08** (US7): a importação de pacote sem tabelas canônicas esvaziava todas as entidades e
   reportava sucesso com zero registros.
+- **B-09** *(emenda 2026-12-01)*: a fusão removia os duplicados mas deixava, nas demais
+  entidades, referências aos identificadores removidos (vínculos órfãos no pacote exportado).
+  Uma lista de identificadores com o principal repetido (ex.: `[1, 1]`) apagava o próprio
+  registro principal.
 
 ### Key Entities *(include if feature involves data)*
 
@@ -380,6 +404,42 @@ relação ao comportamento atual:
   autenticação em 100% das consultas, independentemente da forma digitada no login.
 - **SC-007**: Nenhum dos fluxos hoje funcionais (paridade do ciclo importar → editar → exportar)
   registra regressão nos testes automatizados existentes.
+- **SC-008** *(emenda 2026-12-01)*: Depois de qualquer fusão, nenhuma referência declarada no
+  registry aponta para um identificador absorvido, e o registro principal continua existindo.
+
+## Estado da implementação (2026-12-01)
+
+Esta spec só teve `spec.md` e o checklist até 2026-12-01: `/speckit.plan` e `/speckit.tasks`
+nunca foram executados, e as notas da v1.2.0 no README davam os defeitos como entregues sem que
+o código os tivesse. A implementação abaixo foi feita direto com TDD, sem plano nem tarefas,
+por decisão registrada na revisão de 2026-12-01.
+
+| Defeito | Situação | Onde | Teste |
+| --- | --- | --- | --- |
+| B-01 | Corrigido | `EntityPage.jsx` (`key` do formulário) | `EntityPage.curation.test.jsx` |
+| B-02 | Corrigido | `EntityPage.jsx` (recuo para a última página válida) | `EntityPage.curation.test.jsx` |
+| B-03 | Corrigido | `EntityTable.jsx` (seleção zerada a cada nova listagem) | `EntityPage.curation.test.jsx` |
+| B-04 / B-04b | Corrigido | `registry.rs`, `special.rs`, `MergeModal.jsx`, `EntityTable.jsx` | `special.rs`, `MergeModal.test.jsx` |
+| B-05 | Corrigido | `EntityPage.jsx` (só a última consulta chega à tela) | `EntityPage.curation.test.jsx` |
+| B-06 | Corrigido | `auth::canonical_username`, `AppState::open_session` | `state.rs` |
+| B-07 | Corrigido | 6 comandos de importação/exportação em `commands.rs` | `commands.rs` (ordem no fonte) |
+| B-08 | Resolvido pela SEP-032 | `import.rs` | `import.rs` |
+| B-09 | Corrigido (emenda) | `registry.rs` (`REFERENCES`), `special.rs` | `special.rs` |
+
+Os mesmos defeitos foram verificados e corrigidos nas outras telas de tabela, com as regras
+de listagem centralizadas em `frontend/src/hooks/usePaging.js` (`useLatestRequest`,
+`clampedOffset`), usado também pelo `EntityPage`:
+
+| Tela | B-01 | B-02 | B-05 | Teste |
+| --- | --- | --- | --- | --- |
+| `SrcAcoesPage` + `ParticipacoesEditor` | Corrigido (formulário e editor de participações recriados por ação) | Corrigido | Corrigido | `SrcAcoesPage.curation.test.jsx` |
+| `EgressosTablesPage` | Não se aplica (modal recarrega todo o estado) | Corrigido | Corrigido (troca de aba, seção, página e ordenação) | `EgressosTables.curation.test.jsx` |
+| `EgressosDadosTablesPage` | Não se aplica | Corrigido | Corrigido | `EgressosTables.curation.test.jsx` |
+
+B-03 não se aplica a essas telas: nenhuma tem seleção para fusão.
+
+Fora do escopo desta spec e ainda em aberto: a fusão não cria snapshot antes de apagar
+registros.
 
 ## Assumptions
 

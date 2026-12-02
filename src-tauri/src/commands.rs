@@ -197,6 +197,8 @@ pub fn import_canonical_zip(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::import::ImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -227,7 +229,6 @@ pub fn import_canonical_zip(
 
     // Own connection: the import runs for seconds and must not hold the lock
     // the interface uses (FR-013).
-    state.require_session()?;
     let mut conn = state.etl_connection()?;
     let summary = crate::import::import_archive(&mut conn, &bytes, &data_dir, |t| {
         let _ = app.emit("import://progress", t);
@@ -249,6 +250,8 @@ pub fn export_canonical_zip(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::export::ExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -266,7 +269,6 @@ pub fn export_canonical_zip(
     let data_dir = app_data_dir(&app)?;
     let original = std::fs::read(data_dir.join(crate::import::ORIGINAL_ARCHIVE)).ok();
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let (bytes, tables, preserved) =
         crate::export::build_archive(&conn, original.as_deref(), |t| {
@@ -289,6 +291,8 @@ pub fn import_horizon_v2_zip(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::import::ImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -316,7 +320,6 @@ pub fn import_horizon_v2_zip(
     let bytes = std::fs::read(&chosen)?;
     let data_dir = app_data_dir(&app)?;
 
-    state.require_session()?;
     let mut conn = state.etl_connection()?;
     let summary = crate::import::import_horizon_v2_archive(&mut conn, &bytes, &data_dir, |t| {
         let _ = app.emit("horizon-v2-import://progress", t);
@@ -331,6 +334,8 @@ pub fn export_horizon_v2_zip(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::export::ExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -348,7 +353,6 @@ pub fn export_horizon_v2_zip(
     let data_dir = app_data_dir(&app)?;
     let original = std::fs::read(data_dir.join(crate::import::HORIZON_V2_ORIGINAL_ARCHIVE)).ok();
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let (bytes, tables, preserved) =
         crate::export::build_horizon_v2_archive(&conn, original.as_deref(), |t| {
@@ -374,6 +378,8 @@ pub fn import_src_json(
     state: State<'_, AppState>,
     path: Option<String>,
 ) -> Result<Option<crate::src_domain::SrcImportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri::Emitter;
     use tauri_plugin_dialog::DialogExt;
 
@@ -395,7 +401,6 @@ pub fn import_src_json(
     let text = std::fs::read_to_string(&chosen)?;
     let data_dir = app_data_dir(&app)?;
 
-    state.require_session()?;
     let _ = app.emit("src-import://progress", "carregando consolidado");
     let mut conn = state.etl_connection()?;
     let summary = crate::src_domain::import(&mut conn, &text, &data_dir)?;
@@ -411,6 +416,8 @@ pub fn export_src_json(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<crate::src_domain::SrcExportSummary>, AppError> {
+    // SEP-031 B-07: a sessão é verificada antes de abrir diálogo ou ler arquivo.
+    state.require_session()?;
     use tauri_plugin_dialog::DialogExt;
 
     let target = match app
@@ -424,7 +431,6 @@ pub fn export_src_json(
         None => return Ok(None),
     };
 
-    state.require_session()?;
     let conn = state.etl_connection()?;
     let json = crate::src_domain::export(&conn)?;
     std::fs::write(&target, json)?;
@@ -1777,4 +1783,632 @@ pub fn delete_custom_chart(
     state.require_session()?;
     let conn = state.db()?;
     crate::analytics::delete_custom_chart(&conn, id)
+}
+
+// ------------------------------------------- SEP-043: Bolsistas × Cota × Sexo
+
+/// Pastas onde as listagens costumam ficar (R15): ignoradas pelo git.
+fn listagens_pastas_candidatas() -> Vec<std::path::PathBuf> {
+    let mut v = Vec::new();
+    if let Ok(cwd) = std::env::current_dir() {
+        v.push(cwd.join("dados-locais").join("listagens"));
+    }
+    if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
+        v.push(std::path::PathBuf::from(home).join("dados-locais").join("listagens"));
+    }
+    v
+}
+
+pub(crate) fn listagens_cota_status_core(
+    state: &AppState,
+) -> Result<crate::listagens_cota::ListagensStatusView, AppError> {
+    state.require_egressos_dados_session()?;
+    let conn = state.db()?;
+    crate::listagens_cota::status(&conn, &listagens_pastas_candidatas())
+}
+
+#[tauri::command(async)]
+pub fn listagens_cota_status(
+    state: State<'_, AppState>,
+) -> Result<crate::listagens_cota::ListagensStatusView, AppError> {
+    state.require_egressos_dados_session()?;
+    listagens_cota_status_core(&state)
+}
+
+/// Corpo testável da importação: o diálogo nativo e o emissor de eventos entram
+/// por parâmetro. O gate vem antes de qualquer diálogo ou leitura (FR-022).
+pub(crate) fn listagens_import_core(
+    state: &AppState,
+    paths: Option<Vec<String>>,
+    selecao: Option<String>,
+    escolher: impl FnOnce(bool, Option<std::path::PathBuf>) -> Result<Option<Vec<std::path::PathBuf>>, AppError>,
+    emitir: impl FnMut(crate::listagens_cota::Progresso),
+) -> Result<Option<crate::listagens_cota::ListagensImportSummary>, AppError> {
+    state.require_egressos_dados_session()?;
+
+    let mut caminhos: Vec<std::path::PathBuf> = paths
+        .unwrap_or_default()
+        .iter()
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .collect();
+    if caminhos.is_empty() {
+        let arquivos = selecao.as_deref() == Some("arquivos");
+        let inicio = if arquivos {
+            None
+        } else {
+            listagens_pastas_candidatas().into_iter().find(|p| p.is_dir())
+        };
+        match escolher(arquivos, inicio)? {
+            Some(c) => caminhos = c,
+            None => return Ok(None),
+        }
+    }
+    let conn = state.etl_connection()?;
+    Ok(Some(crate::listagens_cota::importar(&conn, &caminhos, emitir)?))
+}
+
+#[tauri::command(async)]
+pub fn listagens_cota_import(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    paths: Option<Vec<String>>,
+    selecao: Option<String>,
+) -> Result<Option<crate::listagens_cota::ListagensImportSummary>, AppError> {
+    state.require_egressos_dados_session()?;
+    use tauri::Emitter;
+    use tauri_plugin_dialog::DialogExt;
+
+    let escolher = |arquivos: bool, inicio: Option<std::path::PathBuf>| {
+        let mut dialogo = app.dialog().file();
+        let convert = |f: tauri_plugin_dialog::FilePath| {
+            f.into_path().map_err(|e| AppError::Internal(e.to_string()))
+        };
+        if arquivos {
+            match dialogo.add_filter("Planilhas Excel", &["xlsx"]).blocking_pick_files() {
+                Some(fs) => fs.into_iter().map(convert).collect::<Result<Vec<_>, _>>().map(Some),
+                None => Ok(None),
+            }
+        } else {
+            if let Some(p) = inicio {
+                dialogo = dialogo.set_directory(p);
+            }
+            match dialogo.blocking_pick_folder() {
+                Some(f) => Ok(Some(vec![convert(f)?])),
+                None => Ok(None),
+            }
+        }
+    };
+    listagens_import_core(&state, paths, selecao, escolher, |p| {
+        let _ = app.emit("listagens-cota-import://progress", p);
+    })
+}
+
+
+/// Visão agregada Bolsistas × Cota × Sexo. `hoje` entra por parâmetro para o
+/// domínio ser determinístico; o gate vem antes de qualquer acesso (FR-022).
+pub(crate) fn listagens_get_view_core(
+    state: &AppState,
+    filtro: Option<String>,
+    limiar: Option<u32>,
+    hoje: crate::listagens_cota::Data,
+) -> Result<crate::listagens_cota::agregacao::CotaSexoView, AppError> {
+    state.require_egressos_dados_session()?;
+    let conn = state.db()?;
+    crate::listagens_cota::agregacao::montar_view(
+        &conn,
+        filtro.as_deref().unwrap_or("todas"),
+        crate::listagens_cota::limiar_efetivo(limiar),
+        hoje,
+    )
+}
+
+#[tauri::command(async)]
+pub fn listagens_cota_get_view(
+    state: State<'_, AppState>,
+    filtro: Option<String>,
+    limiar: Option<u32>,
+) -> Result<crate::listagens_cota::agregacao::CotaSexoView, AppError> {
+    state.require_egressos_dados_session()?;
+    listagens_get_view_core(&state, filtro, limiar, crate::listagens_cota::Data::hoje())
+}
+
+pub(crate) fn listagens_review_core(
+    state: &AppState,
+    filtro: Option<String>,
+    situacao: Option<String>,
+    hoje: crate::listagens_cota::Data,
+) -> Result<Vec<crate::listagens_cota::RevisaoItem>, AppError> {
+    state.require_egressos_dados_session()?;
+    let conn = state.db()?;
+    crate::listagens_cota::listar_revisao(
+        &conn,
+        filtro.as_deref().unwrap_or("todas"),
+        situacao.as_deref(),
+        hoje,
+    )
+}
+
+#[tauri::command(async)]
+pub fn listagens_cota_list_review(
+    state: State<'_, AppState>,
+    filtro: Option<String>,
+    situacao: Option<String>,
+) -> Result<Vec<crate::listagens_cota::RevisaoItem>, AppError> {
+    state.require_egressos_dados_session()?;
+    listagens_review_core(&state, filtro, situacao, crate::listagens_cota::Data::hoje())
+}
+
+/// Apaga os dados importados (FR-025). Gate antes de qualquer acesso.
+pub(crate) fn listagens_clear_core(
+    state: &AppState,
+) -> Result<crate::listagens_cota::ListagensClearSummary, AppError> {
+    state.require_egressos_dados_session()?;
+    let conn = state.db()?;
+    crate::listagens_cota::limpar(&conn)
+}
+
+#[tauri::command(async)]
+pub fn listagens_cota_clear(
+    state: State<'_, AppState>,
+) -> Result<crate::listagens_cota::ListagensClearSummary, AppError> {
+    state.require_egressos_dados_session()?;
+    listagens_clear_core(&state)
+}
+
+#[cfg(test)]
+mod tests {
+    // ------------------------------------------------ SEP-043: listagens
+
+    mod listagens {
+        use crate::db;
+        use crate::error::AppError;
+        use crate::state::AppState;
+        use std::path::PathBuf;
+        use tauri::Manager;
+
+        fn app_com(state: AppState) -> tauri::App<tauri::test::MockRuntime> {
+            tauri::test::mock_builder()
+                .manage(state)
+                .build(tauri::generate_context!())
+                .expect("app de teste")
+        }
+
+        /// Estado com banco em arquivo (a importação abre a própria conexão).
+        fn estado_em_disco(dir: &std::path::Path) -> AppState {
+            let conn = db::initialize(dir).unwrap();
+            AppState::new(conn, dir.join("hub.db"))
+        }
+
+        fn com_sessao(state: &AppState) {
+            state.open_session("admin@admin.com").unwrap();
+            state
+                .open_egressos_dados_session("fulano", "ifesserra-lab", "ghp_token_1234")
+                .unwrap();
+        }
+
+        /// O gate é a PRIMEIRA instrução do corpo do comando (FR-022).
+        fn gate_na_primeira_linha(nome: &str) {
+            let source = include_str!("commands.rs");
+            let source = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+            let assinatura = format!("pub fn {nome}(");
+            let inicio = source
+                .find(&assinatura)
+                .unwrap_or_else(|| panic!("comando {nome} inexistente"));
+            let resto = &source[inicio..];
+            let corpo = &resto[resto.find(") -> ").unwrap()..];
+            let corpo = &corpo[corpo.find("{\n").unwrap() + 2..];
+            let primeira = corpo.lines().find(|l| !l.trim().is_empty()).unwrap().trim();
+            assert_eq!(
+                primeira, "state.require_egressos_dados_session()?;",
+                "{nome}: o gate deve ser a 1ª linha"
+            );
+        }
+
+        #[test]
+        fn listagens_status_e_import_tem_gate_na_primeira_linha() {
+            gate_na_primeira_linha("listagens_cota_status");
+            gate_na_primeira_linha("listagens_cota_import");
+            gate_na_primeira_linha("listagens_cota_get_view");
+            gate_na_primeira_linha("listagens_cota_list_review");
+            gate_na_primeira_linha("listagens_cota_clear");
+        }
+
+        fn inserir_cenario_de_visao(state: &AppState) {
+            let conn = state.db().unwrap();
+            let pessoa = |id: i64, nome: &str, mats: &[(&str, i64, &str, &str, Option<&str>)]| {
+                conn.execute(
+                    "INSERT INTO lc_pessoas (id, chave, nome_normalizado) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![id, format!("P{id:06}"), nome],
+                )
+                .unwrap();
+                for (m, per, sexo, forma, cota) in mats {
+                    conn.execute(
+                        "INSERT INTO lc_matriculas (matricula, pessoa_id, curso, situacao, sexo, \
+                         forma_ingresso, cota, periodo_mais_recente) VALUES (?1, ?2, 'C', 'S', ?3, ?4, ?5, ?6)",
+                        rusqlite::params![m, id, sexo, forma, cota, per],
+                    )
+                    .unwrap();
+                    conn.execute(
+                        "INSERT INTO lc_matricula_periodos (matricula, periodo) VALUES (?1, ?2)",
+                        rusqlite::params![m, per],
+                    )
+                    .unwrap();
+                }
+            };
+            // 2025/1 = 4050, 2026/1 = 4052
+            pessoa(
+                1,
+                "ana teste",
+                &[
+                    ("MA", 4050, "F", "Ampla Concorrência", Some("Não possui")),
+                    ("MB", 4052, "F", "SISU - Deficiência e escola pública", Some("Candidato com deficiência")),
+                ],
+            );
+            let item = serde_json::json!([{
+                "id": 1, "person_id": 1, "person_name": "Ana Teste", "status": "Ativa",
+                "start_date": "2025-01-01 00:00:00.000000", "end_date": null,
+                "fellowship": {"name": "B", "value": 400.0, "sponsor_name": "Fapes"}
+            }]);
+            conn.execute(
+                "INSERT INTO hv2_advisorships (id, name, advisorships) VALUES (1, 'i', ?1)",
+                [item.to_string()],
+            )
+            .unwrap();
+        }
+
+        #[test]
+        fn listagens_get_view_sem_sessao_e_recusado_antes_de_ler() {
+            let state = AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:"));
+            let hoje = crate::listagens_cota::Data::novo(2026, 3, 1).unwrap();
+            let r = super::super::listagens_get_view_core(&state, None, None, hoje);
+            assert!(matches!(r, Err(AppError::Unauthenticated)));
+            state.open_session("admin@admin.com").unwrap();
+            let r = super::super::listagens_get_view_core(&state, Some("invalido".into()), None, hoje);
+            assert!(
+                matches!(r, Err(AppError::OrgUnauthorized(_))),
+                "gate antes da validação do filtro"
+            );
+        }
+
+        #[test]
+        fn listagens_get_view_filtro_padrao_limiar_e_hoje() {
+            let state = AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:"));
+            com_sessao(&state);
+            inserir_cenario_de_visao(&state);
+            let data = |a, m, d| crate::listagens_cota::Data::novo(a, m, d).unwrap();
+
+            let v = super::super::listagens_get_view_core(&state, None, None, data(2026, 3, 1)).unwrap();
+            assert_eq!(v.filtro, "todas");
+            assert_eq!(v.limiar, 5);
+            // 1 pessoa: abaixo do limiar, a visão é suprimida por inteiro (SEP-043 US4);
+            // a escolha da matrícula por `hoje` é coberta em `cruzamento`.
+            assert_eq!(v.estado, "dados_insuficientes");
+            assert_eq!(v.cobertura.vinculados, 1);
+
+            // hoje em 2025/1: só a matrícula de 2025/1 é contemporânea (não cotista)
+            let v = super::super::listagens_get_view_core(&state, Some("todas".into()), Some(2), data(2025, 6, 1)).unwrap();
+            assert_eq!(v.limiar, 5, "limiar efetivo nunca abaixo de 5");
+            assert_eq!(v.cobertura.vinculados, 1);
+
+            let v = super::super::listagens_get_view_core(&state, Some("voluntaria".into()), Some(9), data(2026, 3, 1)).unwrap();
+            assert_eq!(v.filtro, "voluntaria");
+            assert_eq!(v.limiar, 9);
+            assert_eq!(v.cobertura.total_bolsistas, 0);
+
+            let r = super::super::listagens_get_view_core(&state, Some("outro".into()), None, data(2026, 3, 1));
+            assert!(matches!(r, Err(AppError::Validation(_))));
+        }
+
+        #[test]
+        fn listagens_status_sem_sessao_e_recusado() {
+            let app = app_com(AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:")));
+            let st = app.state::<AppState>();
+            assert!(matches!(
+                super::super::listagens_cota_status(st.clone()),
+                Err(AppError::Unauthenticated)
+            ));
+            st.open_session("admin@admin.com").unwrap();
+            assert!(matches!(
+                super::super::listagens_cota_status(st.clone()),
+                Err(AppError::OrgUnauthorized(_))
+            ));
+            st.open_egressos_dados_session("fulano", "ifesserra-lab", "ghp_token_1234").unwrap();
+            let v = super::super::listagens_cota_status(st).unwrap();
+            assert!(!v.carregado);
+        }
+
+        #[test]
+        fn listagens_import_gate_antes_de_dialogo_e_leitura() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = estado_em_disco(dir.path());
+            let chamou = std::cell::Cell::new(false);
+            let escolher = |_a: bool, _i: Option<PathBuf>| {
+                chamou.set(true);
+                Ok(None)
+            };
+            let r = super::super::listagens_import_core(&state, None, None, escolher, |_| {});
+            assert!(matches!(r, Err(AppError::Unauthenticated)));
+            state.open_session("admin@admin.com").unwrap();
+            let r = super::super::listagens_import_core(&state, None, None, escolher, |_| {});
+            assert!(matches!(r, Err(AppError::OrgUnauthorized(_))));
+            let r = super::super::listagens_import_core(
+                &state,
+                Some(vec![dir.path().to_string_lossy().into_owned()]),
+                None,
+                escolher,
+                |_| {},
+            );
+            assert!(matches!(r, Err(AppError::OrgUnauthorized(_))));
+            assert!(!chamou.get(), "diálogo aberto antes do gate");
+        }
+
+        #[test]
+        fn listagens_import_escolhe_pasta_ou_arquivos_e_cancelar_devolve_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let state = estado_em_disco(dir.path());
+            com_sessao(&state);
+            let visto = std::cell::RefCell::new(Vec::new());
+            let cancela = |a: bool, _i: Option<PathBuf>| {
+                visto.borrow_mut().push(a);
+                Ok(None)
+            };
+            // sem paths -> diálogo; padrão = pasta; cancelar -> None
+            assert!(super::super::listagens_import_core(&state, None, None, cancela, |_| {}).unwrap().is_none());
+            assert!(super::super::listagens_import_core(&state, Some(vec![]), Some("pasta".into()), cancela, |_| {}).unwrap().is_none());
+            assert!(super::super::listagens_import_core(&state, Some(vec!["  ".into()]), Some("arquivos".into()), cancela, |_| {}).unwrap().is_none());
+            assert_eq!(*visto.borrow(), vec![false, false, true]);
+
+            // com paths -> não abre diálogo; pasta vazia -> validação
+            let nunca = |_a: bool, _i: Option<PathBuf>| -> Result<Option<Vec<PathBuf>>, AppError> {
+                panic!("não deveria abrir diálogo")
+            };
+            let vazia = tempfile::tempdir().unwrap();
+            let r = super::super::listagens_import_core(
+                &state,
+                Some(vec![vazia.path().to_string_lossy().into_owned()]),
+                None,
+                nunca,
+                |_| {},
+            );
+            assert!(matches!(r, Err(AppError::Validation(_))));
+        }
+
+        #[test]
+        fn listagens_import_emite_progresso_e_importa() {
+            use crate::listagens_cota::fixtures::{escrever_listagem_sintetica, LinhaSintetica};
+            let dir = tempfile::tempdir().unwrap();
+            let state = estado_em_disco(dir.path());
+            com_sessao(&state);
+            let pasta = tempfile::tempdir().unwrap();
+            escrever_listagem_sintetica(
+                &pasta.path().join("listagem_2024_1.xlsx"),
+                None,
+                &[LinhaSintetica {
+                    matricula: "1", nome: "Ana Teste Um", curso: "C", situacao: "S", sexo: "F",
+                    nascimento: "01/01/2000", forma: "F", cota: None,
+                }],
+            )
+            .unwrap();
+            let mut fases = Vec::new();
+            let r = super::super::listagens_import_core(
+                &state,
+                Some(vec![pasta.path().to_string_lossy().into_owned()]),
+                None,
+                |_, _| Ok(None),
+                |p| fases.push(p.fase),
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(r.pessoas_agrupadas, 1);
+            assert_eq!(fases.last().map(String::as_str), Some("concluido"));
+            // o banco interativo enxerga o que a conexão ETL gravou
+            assert!(super::super::listagens_cota_status_core(&state).unwrap().carregado);
+        }
+    }
+
+    /// SEP-031 B-07 / FR-012: nenhum comando abre um diálogo do sistema de
+    /// arquivos nem lê um arquivo escolhido pelo usuário antes de verificar a
+    /// sessão. Os comandos dependem do runtime do Tauri (diálogo nativo), então a
+    /// ordem é verificada no próprio fonte — o mesmo recurso que o registry usa
+    /// para conferir as páginas do frontend.
+    #[test]
+    fn session_is_checked_before_any_file_dialog_or_user_file_read() {
+        let source = include_str!("commands.rs");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let triggers = [".dialog()", "std::fs::read(&chosen)", "std::fs::read_to_string(&chosen)"];
+        let mut offenders = Vec::new();
+
+        for chunk in source.split("#[tauri::command").skip(1) {
+            let name = chunk
+                .split("fn ")
+                .nth(1)
+                .and_then(|s| s.split('(').next())
+                .unwrap_or("?")
+                .trim();
+            let first_trigger = triggers.iter().filter_map(|t| chunk.find(t)).min();
+            let Some(trigger_at) = first_trigger else { continue };
+            let gate_at = ["require_session()", "require_egressos_dados_session()"]
+                .iter()
+                .filter_map(|g| chunk.find(g))
+                .min();
+            if gate_at.map_or(true, |g| g > trigger_at) {
+                offenders.push(name.to_string());
+            }
+        }
+        assert!(offenders.is_empty(), "abrem diálogo/leem arquivo antes da sessão: {offenders:?}");
+    }
+}
+
+/// SEP-043 (T066/T067): gate dos 5 comandos de `listagens_cota_*`.
+#[cfg(test)]
+mod listagens_gate {
+    use crate::db;
+    use crate::error::AppError;
+    use crate::state::AppState;
+    use std::path::PathBuf;
+
+    fn estado() -> AppState {
+        AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:"))
+    }
+
+    /// O gate é a PRIMEIRA instrução do corpo do comando (FR-022).
+    fn gate_na_primeira_linha(nome: &str) {
+        let source = include_str!("commands.rs");
+        let source = &source[..source.find("#[cfg(test)]\nmod tests").unwrap()];
+        let assinatura = format!("pub fn {nome}(");
+        let inicio = source
+            .find(&assinatura)
+            .unwrap_or_else(|| panic!("comando {nome} inexistente"));
+        let resto = &source[inicio..];
+        let corpo = &resto[resto.find(") -> ").unwrap()..];
+        let corpo = &corpo[corpo.find("{\n").unwrap() + 2..];
+        let primeira = corpo.lines().find(|l| !l.trim().is_empty()).unwrap().trim();
+        assert_eq!(
+            primeira, "state.require_egressos_dados_session()?;",
+            "{nome}: o gate deve ser a 1ª linha"
+        );
+    }
+
+    #[test]
+    fn os_cinco_comandos_tem_o_gate_na_primeira_linha() {
+        for nome in [
+            "listagens_cota_status",
+            "listagens_cota_import",
+            "listagens_cota_get_view",
+            "listagens_cota_list_review",
+            "listagens_cota_clear",
+        ] {
+            gate_na_primeira_linha(nome);
+        }
+    }
+
+    #[test]
+    fn clear_sem_login_e_sem_sessao_egressos_e_recusado_sem_tocar_nos_dados() {
+        let state = estado();
+        state
+            .db()
+            .unwrap()
+            .execute(
+                "INSERT INTO lc_arquivos (nome_arquivo, ano, semestre, linhas_lidas, linhas_validas, \
+                 linhas_rejeitadas, avisos_json, importado_em) VALUES ('a.xlsx', 2024, 1, 0, 0, 0, '[]', 'x')",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(
+            super::listagens_clear_core(&state),
+            Err(AppError::Unauthenticated)
+        ));
+        state.open_session("admin@admin.com").unwrap();
+        assert!(matches!(
+            super::listagens_clear_core(&state),
+            Err(AppError::OrgUnauthorized(_))
+        ));
+        let n: i64 = state
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM lc_arquivos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1, "dados preservados quando o gate recusa");
+    }
+
+    #[test]
+    fn clear_com_sessao_apaga_e_devolve_o_resumo() {
+        let state = estado();
+        state.open_session("admin@admin.com").unwrap();
+        state
+            .open_egressos_dados_session("fulano", "ifesserra-lab", "ghp_token_1234")
+            .unwrap();
+        state
+            .db()
+            .unwrap()
+            .execute(
+                "INSERT INTO lc_arquivos (nome_arquivo, ano, semestre, linhas_lidas, linhas_validas, \
+                 linhas_rejeitadas, avisos_json, importado_em) VALUES ('a.xlsx', 2024, 1, 0, 0, 0, '[]', 'x')",
+                [],
+            )
+            .unwrap();
+        let r = super::listagens_clear_core(&state).unwrap();
+        assert_eq!(r.arquivos_removidos, 1);
+        let r = super::listagens_clear_core(&state).unwrap();
+        assert_eq!(
+            (r.arquivos_removidos, r.matriculas_removidas, r.pessoas_removidas),
+            (0, 0, 0)
+        );
+    }
+}
+
+/// SEP-043 (T070/T071): `listagens_cota_list_review`.
+#[cfg(test)]
+mod listagens_review {
+    use crate::db;
+    use crate::error::AppError;
+    use crate::listagens_cota::Data;
+    use crate::state::AppState;
+    use std::path::PathBuf;
+
+    fn hoje() -> Data {
+        Data::novo(2026, 6, 1).unwrap()
+    }
+
+    fn estado_com_sessao() -> AppState {
+        let state = AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:"));
+        state.open_session("admin@admin.com").unwrap();
+        state
+            .open_egressos_dados_session("fulano", "ifesserra-lab", "ghp_token_1234")
+            .unwrap();
+        state
+    }
+
+    /// Duas bolsistas sem correspondência (uma remunerada, uma voluntária).
+    fn semear(state: &AppState) {
+        let itens = serde_json::json!([
+            {"id": 1, "person_id": 1, "person_name": "Zeta Sintetica", "status": "Ativa",
+             "start_date": "2026-01-01 00:00:00.000000", "end_date": null,
+             "fellowship": {"name": "B", "value": 400.0, "sponsor_name": "Fapes"}},
+            {"id": 2, "person_id": 2, "person_name": "Alfa Sintetica", "status": "Ativa",
+             "start_date": "2026-01-01 00:00:00.000000", "end_date": null,
+             "fellowship": {"name": "B", "value": 0.0, "sponsor_name": "Voluntário"}},
+        ]);
+        state
+            .db()
+            .unwrap()
+            .execute(
+                "INSERT INTO hv2_advisorships (id, name, advisorships) VALUES (1, 'i', ?1)",
+                [itens.to_string()],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn sem_sessao_o_gate_recusa_antes_de_validar_ou_ler() {
+        let state = AppState::new(db::open_in_memory().unwrap(), PathBuf::from(":memory:"));
+        let r = super::listagens_review_core(&state, None, None, hoje());
+        assert!(matches!(r, Err(AppError::Unauthenticated)));
+        state.open_session("admin@admin.com").unwrap();
+        let r = super::listagens_review_core(&state, Some("invalido".into()), Some("x".into()), hoje());
+        assert!(matches!(r, Err(AppError::OrgUnauthorized(_))), "gate antes da validação");
+    }
+
+    #[test]
+    fn repassa_filtro_e_situacao_opcionais() {
+        let state = estado_com_sessao();
+        semear(&state);
+        let ids = |f: Option<&str>, s: Option<&str>| -> Vec<i64> {
+            super::listagens_review_core(&state, f.map(String::from), s.map(String::from), hoje())
+                .unwrap()
+                .iter()
+                .map(|i| i.person_id)
+                .collect()
+        };
+        assert_eq!(ids(None, None), vec![2, 1], "padrão = todas; ordenadas pelo nome");
+        assert_eq!(ids(Some("remunerada"), None), vec![1]);
+        assert_eq!(ids(Some("voluntaria"), Some("sem_correspondencia")), vec![2]);
+        assert!(ids(None, Some("ambiguo")).is_empty());
+        let r = super::listagens_review_core(&state, None, Some("outra".into()), hoje());
+        assert!(matches!(r, Err(AppError::Validation(_))));
+        let r = super::listagens_review_core(&state, Some("outro".into()), None, hoje());
+        assert!(matches!(r, Err(AppError::Validation(_))));
+    }
 }

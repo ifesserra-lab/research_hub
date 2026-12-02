@@ -256,6 +256,31 @@ const ROUTES = [
       targetBranch: b?.targetBranch ?? b?.target_branch ?? null,
     })],
 
+  // SEP-043: Bolsistas x Cota x Sexo (listagens de matricula), gated pela sessao egressos-dados
+  [/^\/listagens-cota\/status$/, 'GET', () =>
+    invoke('listagens_cota_status')],
+
+  [/^\/listagens-cota\/import$/, 'POST', (_m, b) =>
+    invoke('listagens_cota_import', {
+      paths: b?.paths ?? null,
+      selecao: b?.selecao ?? null,
+    })],
+
+  [/^\/listagens-cota\/view$/, 'GET', (_m, _b, q) =>
+    invoke('listagens_cota_get_view', {
+      filtro: q.get('filtro') ?? null,
+      limiar: q.has('limiar') ? Number(q.get('limiar')) : null,
+    })],
+
+  [/^\/listagens-cota\/review$/, 'GET', (_m, _b, q) =>
+    invoke('listagens_cota_list_review', {
+      filtro: q.get('filtro') ?? null,
+      situacao: q.get('situacao') ?? null,
+    })],
+
+  [/^\/listagens-cota\/data$/, 'DELETE', () =>
+    invoke('listagens_cota_clear')],
+
   [/^\/auth\/login$/, 'POST', (_m, b) =>
     invoke('login', { email: b.email, password: b.password })],
 
@@ -478,6 +503,13 @@ export function onEgressosDadosImportProgress(callback) {
 // SEP-039: encapsula o listener de horizon-v2-import://progress mantendo a fronteira única.
 export function onHorizonV2ImportProgress(callback) {
   return listen('horizon-v2-import://progress', (event) => {
+    callback(event.payload);
+  });
+}
+
+// SEP-043: encapsula o listener de listagens-cota-import://progress mantendo a fronteira única.
+export function onListagensCotaImportProgress(callback) {
+  return listen('listagens-cota-import://progress', (event) => {
     callback(event.payload);
   });
 }

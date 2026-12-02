@@ -1,10 +1,15 @@
 import React, { useState } from 'react';
 
-export default function MergeModal({ entityName, selectedIds, onMerge, onCancel }) {
+// SEP-031 FR-003: o campo resolvido segue a entidade ("name" ou "title"); o
+// núcleo Rust confere contra o registry e recusa um payload sem ele.
+const LABELS = { name: 'Nome', title: 'Título' };
+
+export default function MergeModal({ entityName, resolverField = 'name', selectedIds, onMerge, onCancel }) {
   const [resolvedName, setResolvedName] = useState('');
+  const label = LABELS[resolverField] || resolverField;
 
   const handleMerge = () => {
-    onMerge(selectedIds, { name: resolvedName });
+    onMerge(selectedIds, { [resolverField]: resolvedName });
   };
 
   return (
@@ -14,13 +19,13 @@ export default function MergeModal({ entityName, selectedIds, onMerge, onCancel 
         <p className="mb-4 text-sm text-slate-500">IDs selecionados: {selectedIds.join(', ')}</p>
         
         <div className="mb-6">
-          <label className="block mb-2 text-sm font-medium text-slate-700">Nome final da entidade resultante:</label>
+          <label className="block mb-2 text-sm font-medium text-slate-700">{label} final da entidade resultante:</label>
           <input 
             type="text" 
             value={resolvedName} 
             onChange={e => setResolvedName(e.target.value)} 
             className="w-full px-3 py-2 border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500"
-            placeholder="Digite o novo nome..."
+            placeholder={`Digite o ${label.toLowerCase()} final...`}
           />
         </div>
         

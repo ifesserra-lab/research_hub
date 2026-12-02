@@ -4,7 +4,46 @@ Histórico completo de versões, melhorias, correções de bugs e novas funciona
 
 ---
 
-## v1.5.0 (Atual — Espaço de Dados Egressos, CRUD nas 21 Tabelas & Sincronização GitHub de Pasta)
+## Não lançado (branch `043-listagens-cota`)
+
+### Bolsistas × Cota × Sexo (SEP-043)
+- Nova página `/egressos-dados/listagens`, atrás da sessão `egressos-dados`: importa as listagens de matrícula (`.xlsx`) de uma pasta local e cruza com os bolsistas do Horizon v2.
+- Mostra só contagens agregadas: condição de cota por sexo, cotistas por macrocategoria e forma de ingresso, com cobertura do cruzamento e filtro por tipo de bolsa.
+- Células com poucas pessoas são suprimidas (`< 5` ou `x`), inclusive as que permitiriam deduzir o valor pelos totais.
+- Tela de revisão dos bolsistas não vinculados (sem matrículas) e opção "Limpar dados importados".
+
+---
+
+## Não lançado (branch `fix/031-merge-integrity`)
+
+### Fusão de Registros (SEP-031: B-04, B-04b, B-09)
+- O campo resolvido segue a entidade (nome ou título); antes, a fusão de artigos, produções e premiações apagava os duplicados sem aplicar o título informado.
+- As listas de vínculos dos duplicados são unidas às do registro mantido, sem repetição.
+- As referências aos duplicados em outras tabelas passam a apontar para o registro mantido; antes, ficavam órfãs no pacote exportado.
+- Fusões com menos de dois registros, com registros repetidos ou sem campo resolvido são recusadas sem alterar nada.
+
+### Fluxo de Curadoria (SEP-031: B-01 a B-07)
+- O formulário de edição mostra e grava o registro aberto; antes, abrir outro registro com o formulário aberto gravava os dados do anterior.
+- A seleção para fusão é limpa a cada nova listagem; a busca exibe sempre o resultado da última consulta; a paginação recua para a última página válida após exclusões.
+- A sessão guarda o usuário em forma canônica e é verificada antes de abrir diálogos de arquivo.
+- As mesmas correções valem para as telas do SRC (incluindo o editor de participações), do Egressos e do Egressos — Dados.
+
+### Build
+- `make` usa o `cargo` do PATH; `make test` compila o frontend antes do `cargo test`; os testes do Vitest funcionam no Node 25+.
+
+---
+
+## v1.6.0 (Features 036–042)
+- **Egressos — Dados (SEP-036, SEP-037)**: aba com os 39 datasets do repositório `egressos-dados`, com acesso restrito a membros da organização `ifesserra-lab` no GitHub.
+- **Branches no upload e upload do SRC (SEP-038)**: o upload cria uma nova branch por padrão ou envia para uma branch escolhida; o upload do SRC, antes bloqueado, foi liberado e envia o JSON completo, com dados pessoais.
+- **Horizon e Horizon Legacy (SEP-039)**: as duas bases convivem em abas e tabelas isoladas.
+- **Dashboards analíticos e indicador de status de projetos (SEP-040)**, com a coluna `linkedin_url` nas pessoas.
+- **Filtros avançados e gráficos personalizados (SEP-041)** nas 5 abas.
+- **Assistente de IA com Google Gemini (SEP-042)** nas 5 abas.
+
+---
+
+## v1.5.0 (Espaço de Dados Egressos, CRUD nas 21 Tabelas & Sincronização GitHub de Pasta)
 *Branch de Origem: `035-egressos-data-workspace`*
 
 ### Projeto Egressos (SEP-035)
@@ -33,7 +72,7 @@ Histórico completo de versões, melhorias, correções de bugs e novas funciona
 - **Download Remoto de Exports**: Importação direta de pacotes canônicos a partir de URLs do GitHub (repositórios públicos ou privados com token configurado). Suporte a URLs diretas de arquivos (`raw.githubusercontent.com`) e assets de releases do GitHub.
 - **Upload Atômico de Exports**: Envio do pacote canônico do Horizon diretamente para branches do GitHub via Git Data API (criação direta de commits atômicos sem necessidade de clonar o repositório).
 - **Gerenciamento Seguro de Token**: Armazenamento local de Personal Access Token (PAT) do GitHub em arquivo com permissão POSIX restrita `0600`. Modal interativo com teste de validade e escopos, mascaramento do token e remoção completa com zero vestígios.
-- **Proteção de Privacidade (LGPD / PII)**: Bloqueio estrito de envio de dados do projeto SRC para repositórios remotos, garantindo que CPFs e e-mails de participantes nunca sejam expostos na nuvem.
+- **Proteção de Privacidade (LGPD / PII)**: Bloqueio do envio de dados do projeto SRC para repositórios remotos. *Revogado na v1.6.0 (SEP-038), que liberou o upload do SRC.*
 - **Limite Operacional e Segurança**: Suporte a transferências de pacotes de até 100 MB com validação prévia de tamanho e criação de snapshots automáticos antes de qualquer substituição de base.
 - **Auditoria de Não-Vazamento**: 100% dos fluxos de erro auditados — tokens e dados pessoais nunca são emitidos em logs, mensagens de erro ou telemetria.
 
@@ -77,6 +116,8 @@ Histórico completo de versões, melhorias, correções de bugs e novas funciona
 - Campo de busca com suporte a busca direta por ID numérico em todas as entidades do Horizon.
 
 ### Correções Críticas do Fluxo de Curadoria (SEP-031)
+> **Nota:** estas correções foram especificadas nesta versão, mas não chegaram ao código. Foram implementadas apenas na branch `fix/031-merge-integrity` (veja "Não lançado"). B-08 foi resolvida pela SEP-032.
+
 - **B-01**: Correção do formulário de edição para evitar estado obsoleto de registros anteriores ao alternar alvos de visualização.
 - **B-02**: Reposicionamento automático da paginação para a última página válida após exclusão de registros da última página.
 - **B-03**: Limpeza automática da seleção de fusão após deleções, buscas ou troca de página, impedindo fusões de IDs inexistentes.

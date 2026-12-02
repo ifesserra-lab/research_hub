@@ -1,0 +1,16 @@
+---
+// SEP-043 (FR-022): página Bolsistas × Cota × Sexo, protegida pelo gate de autenticação
+// especial da organização ifesserra-lab. Sem painel de Assistente IA nesta página.
+import EgressosDadosDashboard from '../../layouts/EgressosDadosDashboard.astro';
+import EgressosDadosWorkspace from '../../components/EgressosDadosWorkspace.jsx';
+---
+
+<EgressosDadosDashboard>
+  <h1 class="text-2xl font-bold text-slate-900 mb-2">Egressos — Dados: Bolsistas × Cota × Sexo</h1>
+  <p class="text-slate-600 mb-6 text-sm">
+    Cruza as listagens de matrícula importadas localmente com os bolsistas do Horizon v2 e exibe
+    apenas contagens agregadas, com supressão de células pequenas.
+  </p>
+
+  <EgressosDadosWorkspace mode="listagens" client:load />
+</EgressosDadosDashboard>

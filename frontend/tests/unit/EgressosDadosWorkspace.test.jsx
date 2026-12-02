@@ -10,6 +10,16 @@ vi.mock('../../src/services/api.js', () => ({
   apiFetch: (...args) => apiFetchMock(...args),
 }));
 
+vi.mock('../../src/components/ListagensCotaPage.jsx', () => ({
+  default: ({ onUnauthorized }) => (
+    <div data-testid="listagens-cota-page">
+      <button type="button" onClick={() => onUnauthorized?.({ message: 'Sessão expirada', kind: 'org_unauthorized' })}>
+        simular-org-unauthorized
+      </button>
+    </div>
+  ),
+}));
+
 import EgressosDadosWorkspace from '../../src/components/EgressosDadosWorkspace.jsx';
 
 describe('EgressosDadosWorkspace (US1 - GitHub Organization Auth Gate)', () => {
@@ -236,5 +246,54 @@ describe('EgressosDadosWorkspace (US1 - GitHub Organization Auth Gate)', () => {
       method: 'DELETE',
     });
     expect(screen.queryByTestId('egressos-dados-unlocked-panel')).toBeNull();
+  });
+
+  describe('mode="listagens" (SEP-043 US4)', () => {
+    function mockStatus(authorized) {
+      apiFetchMock.mockImplementation(async (endpoint) => {
+        if (endpoint === '/egressos-dados/auth/status') {
+          return {
+            authorized,
+            login: authorized ? 'membro-lab' : null,
+            organization: 'ifesserra-lab',
+            token_hint: authorized ? 'abcd' : null,
+          };
+        }
+        if (endpoint === '/egressos-dados/workspace') {
+          return { organization: 'ifesserra-lab', login: 'membro-lab', token_hint: 'abcd', tables_ready: false };
+        }
+        throw new Error(`Unexpected endpoint: ${endpoint}`);
+      });
+    }
+
+    it('does not render ListagensCotaPage without authorization and shows the token form', async () => {
+      mockStatus(false);
+      render(<EgressosDadosWorkspace mode="listagens" />);
+      await waitFor(() => {
+        expect(screen.getByLabelText(/Token de Acesso Pessoal do GitHub/i)).toBeDefined();
+      });
+      expect(screen.queryByTestId('listagens-cota-page')).toBeNull();
+    });
+
+    it('renders ListagensCotaPage when authorized', async () => {
+      mockStatus(true);
+      render(<EgressosDadosWorkspace mode="listagens" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('listagens-cota-page')).toBeDefined();
+      });
+    });
+
+    it('returns to the gate when the page reports org_unauthorized', async () => {
+      mockStatus(true);
+      render(<EgressosDadosWorkspace mode="listagens" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('listagens-cota-page')).toBeDefined();
+      });
+      fireEvent.click(screen.getByRole('button', { name: /simular-org-unauthorized/i }));
+      await waitFor(() => {
+        expect(screen.getByTestId('egressos-dados-locked-gate')).toBeDefined();
+      });
+      expect(screen.queryByTestId('listagens-cota-page')).toBeNull();
+    });
   });
 });

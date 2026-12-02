@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { useLatestRequest, clampedOffset } from '../hooks/usePaging';
 import { apiFetch } from '../services/api.js';
 import TableAnalyticsPanel from './TableAnalyticsPanel.jsx';
 import FilterBuilderBar, { serializeFilterSpec } from './FilterBuilderBar.jsx';
@@ -142,8 +143,13 @@ export default function EgressosDadosTablesPage() {
 
   const serializedFilters = serializeFilterSpec(filterSpec);
 
+  // SEP-031 B-05: só a consulta mais recente (aba, seção, busca, página ou
+  // ordenação) chega à tela.
+  const beginRequest = useLatestRequest();
+
   const loadRows = useCallback(async () => {
     if (!activeFileKey || !effectiveSection) return;
+    const isCurrent = beginRequest();
     setLoading(true);
     try {
       const qs = new URLSearchParams();
@@ -161,6 +167,15 @@ export default function EgressosDadosTablesPage() {
       const res = await apiFetch(
         `/egressos-dados/files/${activeFileKey}/rows?${qs.toString()}`
       );
+      if (!isCurrent()) return;
+      // SEP-031 B-02: página vazia além do fim recua para a última válida.
+      const back = res
+        ? clampedOffset({ offset, total: res.total ?? 0, limit: 50, itemCount: (res.items || []).length })
+        : null;
+      if (back !== null) {
+        setOffset(back);
+        return;
+      }
       if (res) {
         setPage({
           items: res.items || [],
@@ -173,11 +188,12 @@ export default function EgressosDadosTablesPage() {
         });
       }
     } catch (err) {
+      if (!isCurrent()) return;
       setFeedback({ type: 'error', text: err?.message ?? String(err) });
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
-  }, [
+  }, [beginRequest, 
     activeFileKey,
     effectiveSection,
     offset,

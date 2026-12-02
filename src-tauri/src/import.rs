@@ -53,6 +53,17 @@ pub fn snapshot_with_prefix(
     let mut dest = Connection::open(&path)?;
     let backup = rusqlite::backup::Backup::new(conn, &mut dest)?;
     backup.run_to_completion(200, std::time::Duration::from_millis(0), None)?;
+    drop(backup);
+
+    // SEP-043 (R14): a API de backup copia o banco inteiro, inclusive as
+    // listagens de matrícula (dados pessoais). Higieniza a CÓPIA: apagamento
+    // seguro + VACUUM, sem WAL, para não sobrar nenhum byte no arquivo.
+    dest.pragma_update(None, "journal_mode", "DELETE")?;
+    dest.pragma_update(None, "secure_delete", "ON")?;
+    for tabela in crate::registry::listagens_cota_tables() {
+        dest.execute(&format!("DELETE FROM {tabela}"), [])?;
+    }
+    dest.execute_batch("VACUUM")?;
     Ok(path)
 }
 
@@ -786,6 +797,91 @@ mod tests {
             fn drop(&mut self) {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
+        }
+    }
+}
+
+/// SEP-043 (T077/T078, R14): nenhuma cópia (snapshot) carrega `lc_*`.
+#[cfg(test)]
+mod snapshot_lc {
+    use super::*;
+    use crate::db;
+
+    const SENTINELA_NOME: &str = "SENTINELA_LC_NOME_SNAP_5H1";
+    const SENTINELA_COTA: &str = "SENTINELA_LC_COTA_SNAP_8M3";
+
+    fn semear(conn: &Connection) {
+        conn.execute(
+            "INSERT INTO lc_arquivos (nome_arquivo, ano, semestre, linhas_lidas, linhas_validas, \
+             linhas_rejeitadas, avisos_json, importado_em) VALUES ('listagem_2024_1.xlsx', 2024, 1, 1, 1, 0, '[]', '2026-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lc_pessoas (id, chave, nome_normalizado) VALUES (1, 'P000001', ?1)",
+            [SENTINELA_NOME],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lc_matriculas (matricula, pessoa_id, curso, situacao, sexo, forma_ingresso, \
+             cota, periodo_mais_recente) VALUES ('M1', 1, 'C', 'S', 'F', 'F', ?1, 4048)",
+            [SENTINELA_COTA],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lc_matricula_periodos (matricula, periodo) VALUES ('M1', 4048)",
+            [],
+        )
+        .unwrap();
+        // dado de outro domínio: precisa sobreviver ao snapshot
+        conn.execute(
+            "INSERT INTO hv2_advisorships (name, advisorships) VALUES ('iniciativa', '[]')",
+            [],
+        )
+        .unwrap();
+    }
+
+    fn contem(bytes: &[u8], agulha: &str) -> bool {
+        bytes.windows(agulha.len()).any(|j| j == agulha.as_bytes())
+    }
+
+    #[test]
+    fn snapshot_nao_carrega_dados_das_listagens() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::initialize(dir.path()).unwrap();
+        semear(&conn);
+
+        let path = snapshot_with_prefix(&conn, dir.path(), "hub").unwrap();
+
+        // as 4 tabelas existem e estão vazias na cópia; o resto foi preservado
+        let copia = Connection::open(&path).unwrap();
+        for t in crate::registry::listagens_cota_tables() {
+            let n: i64 = copia
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "{t} não está vazia no snapshot");
+        }
+        let n: i64 = copia
+            .query_row("SELECT COUNT(*) FROM hv2_advisorships", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 1);
+        drop(copia);
+
+        // nenhum byte-sentinela no arquivo inteiro (nem no WAL, se existir)
+        let mut bytes = std::fs::read(&path).unwrap();
+        let wal = std::path::PathBuf::from(format!("{}-wal", path.display()));
+        if let Ok(b) = std::fs::read(&wal) {
+            bytes.extend(b);
+        }
+        assert!(!contem(&bytes, SENTINELA_NOME), "nome vazou no snapshot");
+        assert!(!contem(&bytes, SENTINELA_COTA), "cota vazou no snapshot");
+
+        // o banco de origem permanece intacto
+        for (t, esperado) in [("lc_arquivos", 1), ("lc_pessoas", 1), ("lc_matriculas", 1), ("lc_matricula_periodos", 1)] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, esperado, "origem alterada em {t}");
         }
     }
 }

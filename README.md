@@ -19,12 +19,14 @@ O Research Hub foi concebido como um aplicativo de processo único e arquitetura
   - [Projeto Horizon](#1-projeto-horizon-curadoria-acadêmica)
   - [Projeto SRC](#2-projeto-src-extensão-e-ensino)
   - [Projeto Egressos](#3-projeto-egressos-carreira-e-renda-de-egressos)
-  - [Sincronização com o GitHub](#4-sincronização-com-github-novidade)
+  - [Projeto Egressos — Dados](#4-projeto-egressos--dados-acesso-restrito)
+  - [Sincronização com o GitHub](#5-sincronização-com-github)
+  - [Dashboards, Filtros e Assistente de IA](#6-dashboards-filtros-e-assistente-de-ia)
 - [Requisitos para o Código e Execução](#requisitos-para-o-código-e-execução)
   - [Sistemas Operacionais Suportados](#sistemas-operacionais-suportados)
   - [Dependências do Sistema Operacional (Linux)](#dependências-do-sistema-operacional-linux)
   - [Requisitos para Windows](#requisitos-para-windows)
-  - [Requisitos para macOS](#requisitos-para-macos)
+  - [Requisitos para macOS (build experimental, sem suporte)](#requisitos-para-macos-build-experimental-sem-suporte)
   - [Ferramentas de Desenvolvimento e Compiladores](#ferramentas-de-desenvolvimento-e-compiladores)
   - [Requisitos para Documentação (MkDocs / GH Pages)](#requisitos-para-documentação-mkdocs--github-pages)
   - [Armazenamento Local, Permissões e Segurança](#armazenamento-local-permissões-e-segurança)
@@ -45,7 +47,7 @@ O Research Hub atua como estação central de trabalho para curadores de dados. 
 
 ### Princípios Arquiteturais Fundamentais
 1. **Processo Único**: Núcleo compilado em Rust com casca nativa fornecida pelo Tauri 2.0. O frontend em React/Tailwind é compilado estaticamente e embutido diretamente no executável final.
-2. **Offline-First & Privacidade**: Toda a curadoria roda localmente na máquina do curador. Não há tráfego de dados para nuvem, telemetria oculta ou dependência de servidores web locais.
+2. **Offline-First & Privacidade**: Toda a curadoria roda localmente na máquina do curador, sem telemetria e sem servidor web local. Só há tráfego de rede quando o curador aciona um recurso remoto: a sincronização com o GitHub (que envia os pacotes exportados) ou o Assistente de IA (que envia a pergunta e contagens agregadas ao Google Gemini). Veja [Armazenamento Local, Permissões e Segurança](#armazenamento-local-permissões-e-segurança).
 3. **Fidelidade Canônica**: Na importação e exportação de pacotes (seja o ZIP canônico do Horizon ou o JSON consolidado do SRC), arquivos e registros não manipulados são preservados byte a byte, com tipos de dados originais (booleanos, inteiros, floats, nulls e listas de relacionamentos) mantidos integralmente.
 4. **Resiliência e Segurança**: Todas as operações de importação realizam substituição atômica com validação prévia de integridade e criação automática de snapshots de recuperação antes de qualquer alteração na base.
 
@@ -71,18 +73,20 @@ O Research Hub atua como estação central de trabalho para curadores de dados. 
 A partir das versões mais recentes, o Research Hub oferece um **seletor de projetos multi-domínio** na inicialização (`/projects`), permitindo alternar de forma isolada entre diferentes ecossistemas:
 
 ### 1. Projeto Horizon (Curadoria Acadêmica)
-Gerencia as 15 tabelas canônicas relacionais extraídas do DataLake institucional:
+Gerencia as 15 tabelas canônicas relacionais extraídas do DataLake institucional, em duas abas isoladas entre si: **Horizon** (nova versão canônica, tabelas `hv2_*`) e **Horizon Legacy** (base anterior, preservada).
 - **Pesquisadores**, **Alunos**, **Grupos de Pesquisa**, **Iniciativas**, **Premiações**
 - **Produções Científicas**, **Áreas de Conhecimento**, **Orientações**, **Organizações**
 - **Atividades Profissionais**, **Campi**, **Proficiências**, **Bolsas**, **Idiomas**, **Artigos**
 
 Colunas relacionais armazenam arrays JSON normalizados, viabilizando leitura direta em pipelines de Big Data sem a necessidade de tabelas associativas lentas.
 
+**Fusão de duplicatas**: o curador seleciona dois ou mais registros visíveis e informa o nome (ou o título, em artigos, produções e premiações) do registro resultante. Numa única transação, o primeiro selecionado é mantido, as listas de vínculos dos duplicados são somadas às dele sem repetição, os duplicados são removidos e **toda referência a eles em outras tabelas passa a apontar para o registro mantido**. A fusão é recusada, sem alterar nada, com menos de dois registros, com registros repetidos ou em entidades sem nome nem título (ex.: proficiências). A fusão não cria snapshot e não pode ser desfeita pela interface.
+
 ### 2. Projeto SRC (Extensão e Ensino)
 Gerencia as ações do Sistema de Registro e Emissão de Certificados do Ifes através de um arquivo consolidado (`src_consolidado.json`):
 - **Ações**: Processo, título, natureza (Extensão/Ensino), tipo (Projeto, Curso, Evento, etc.), coordenador, área temática, fomento e vínculo textual a programas guarda-chuva.
 - **Participações Aninhadas**: Editor exclusivo para gerenciar participantes com distinção entre **Público-alvo** e **Equipe de execução**, preservando dados de atividade, funções, cargas horárias e vínculos.
-- **Privacidade Rigorosa**: Os dados de participantes contêm dados pessoais sensíveis (CPF, e-mail, nomes) e são mantidos estritamente locais, com bloqueio arquitetural contra envio para repositórios remotos.
+- **Dados Pessoais**: os dados de participantes contêm dados pessoais sensíveis (CPF, e-mail, nomes). Eles ficam na máquina do curador, **exceto quando o curador envia o arquivo ao GitHub**: desde a v1.6.0 (SEP-038) o upload do SRC está liberado e envia o JSON consolidado completo, com esses dados. Envie apenas para repositórios privados e com autorização para tratar esses dados (LGPD).
 
 ### 3. Projeto Egressos (Carreira e Renda de Egressos)
 Gerencia os conjuntos de dados analíticos e longitudinais do portal **Egressos** a partir de um diretório estruturado com **21 arquivos JSON independentes** (`dados/*.json`), cobrindo:
@@ -93,10 +97,22 @@ Gerencia os conjuntos de dados analíticos e longitudinais do portal **Egressos*
 - **21 Abas Dedicadas + Sub-Abas**: Cada um dos 21 arquivos JSON possui sua própria aba principal na tela `/egressos/tabelas`, com sub-abas para arquivos que agrupam múltiplos arrays, busca textual, ordenação por coluna, CRUD completo de linhas e editor de metadados de cabeçalho do arquivo (*envelope*).
 - **Propagação Opcional Entre Tabelas**: Ao editar ou excluir registros que representam um **Egresso** (`Alumni`) ou **Empresa** (`Company`), o curador pode optar via caixa de seleção (`propagate`) por aplicar a alteração apenas na tabela atual ou propagar automaticamente os campos compartilhados em todas as tabelas relacionadas.
 
-### 4. Sincronização com GitHub (Novidade)
+### 4. Projeto Egressos — Dados (Acesso Restrito)
+Aba `/egressos-dados` com os **39 datasets JSON** do repositório `egressos-dados` (`alunos.json` na raiz e `data/*.json`), com CRUD, importação e exportação de pasta e sincronização própria com o GitHub.
+- **Acesso restrito**: além do login local, exige um Personal Access Token do GitHub de membro ativo da organização `ifesserra-lab`. O token fica só na memória e é descartado no logout.
+- O cadastro de alunos contém dados pessoais (marcado como PII na interface).
+- **Bolsistas × Cota (SEP-043)**: página `/egressos-dados/listagens` que cruza as listagens de matrícula (planilhas `.xlsx`, uma por semestre) com os bolsistas do Horizon v2 e mostra **apenas contagens agregadas** por condição de cota e sexo, macrocategoria de cota e forma de ingresso. Requer a sessão `egressos-dados` e **indisponível offline: exige a sessão da organização; o processamento é todo local** (o aplicativo não envia esses dados a lugar nenhum, nem ao Assistente de IA). As planilhas são importadas de uma pasta local, por convenção `dados-locais/listagens/`, que está no `.gitignore`. Contagens pequenas são suprimidas (`< 5`, `x`) para evitar identificação, e "Limpar dados importados" apaga tudo do banco local.
+
+### 5. Sincronização com GitHub
 - **Download Remoto**: Importe pacotes canônicos (ZIP do Horizon, JSON do SRC ou os **21 arquivos JSON do diretório `dados/` do Egressos**) diretamente informando o repositório/URL do GitHub.
-- **Upload Atômico**: Envie novos pacotes exportados do Horizon ou **todos os 21 arquivos `.json` do diretório `dados/` do Egressos em um único commit atômico** diretamente para branches do GitHub via Git Data API (criação de blobs, trees e commits sem necessidade de clonar o repositório localmente).
-- **Gerenciamento Local de Token**: Armazene com segurança seu Personal Access Token (PAT) do GitHub em arquivo local com permissão restrita `0600`, sem nunca expor o token em logs ou mensagens de erro.
+- **Upload Atômico**: Envie os pacotes exportados do Horizon, do SRC ou do Egressos em um **único commit atômico** via Git Data API (criação de blobs, trees e commits sem necessidade de clonar o repositório localmente).
+- **Branches (SEP-038)**: por padrão o upload cria uma **nova branch** a partir da branch base escolhida (nome sugerido com data e hora, editável), para revisão via Pull Request. Também é possível enviar direto para uma branch existente escolhida na lista.
+- **Gerenciamento Local de Token**: o Personal Access Token (PAT) do GitHub fica em `sync_config.json`, no diretório de dados do aplicativo, em texto puro. No Linux o arquivo recebe permissão `0600`; no Windows não há restrição adicional. O token nunca aparece em logs ou mensagens de erro.
+
+### 6. Dashboards, Filtros e Assistente de IA
+- **Dashboards analíticos** em todas as abas, com **filtros avançados** (E/OU) nas tabelas e a criação de **gráficos personalizados** salvos localmente (nunca entram nos pacotes exportados).
+- **Assistente de IA (SEP-042)**: chat por aba usando o Google Gemini, com a chave de API do próprio curador. A cada pergunta são enviados ao Gemini o texto da pergunta e contagens agregadas da base (totais por tabela, principais campi) — **não** são enviados registros individuais. O histórico fica no banco local.
+- ⚠️ **Limitação conhecida**: os números dos gráficos gerados pelo assistente vêm da resposta do modelo e podem não corresponder à base. Confira nos dashboards antes de usar.
 
 ---
 
@@ -107,7 +123,7 @@ Para compilar, rodar ou contribuir com o código-fonte do Research Hub, o ambien
 ### Sistemas Operacionais Suportados
 - **Linux**: Ubuntu 22.04 LTS ou superior, Debian 12+, Fedora 39+, Arch Linux, openSUSE Tumbleweed/Leap (x86_64 e aarch64).
 - **Windows**: Windows 10 (versão 1809 ou superior) ou Windows 11 (64-bit).
-- **macOS**: macOS 10.15 (Catalina) ou superior, compatível com arquiteturas Intel (`x86_64`) e Apple Silicon (`aarch64`).
+- **macOS**: **não é plataforma suportada.** A Constituição do projeto exclui o macOS dos alvos porque não há teste automatizado para ele. O CI ainda gera um `.dmg` experimental, sem garantia de funcionamento.
 
 ### Dependências do Sistema Operacional (Linux)
 O Tauri 2.0 utiliza bibliotecas nativas do sistema para gerenciar janelas, renderização WebKitGTK e IPC:
@@ -168,7 +184,7 @@ sudo pacman -Syu --needed \
 3. **Rust Toolchain para Windows**:
    - Target padrão: `x86_64-pc-windows-msvc`.
 
-### Requisitos para macOS
+### Requisitos para macOS (build experimental, sem suporte)
 1. **Xcode Command Line Tools**:
    ```bash
    xcode-select --install
@@ -183,10 +199,10 @@ sudo pacman -Syu --needed \
   - Rust **1.77.2 ou superior** (versão recomendada: stable recente).
   - Instalação via rustup: `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`
 - **Node.js e Gerenciador de Pacotes**:
-  - Node.js **22.x LTS** (mínimo: Node.js 18+).
+  - Node.js **22.x LTS** (mínimo: Node.js 18+). Node 25+ também funciona nos testes (o `vitest.config.js` contorna o `localStorage` nativo dessas versões).
   - npm **10.x ou superior**.
-- **Tauri CLI**:
-  - Fornecido pelo projeto via dependência de build ou instalado globalmente:
+- **Tauri CLI** (obrigatório para `make dev` e `make bundle`):
+  - Não vem com o projeto; instale uma vez:
   ```bash
   cargo install tauri-cli --version "^2.0.0"
   ```
@@ -207,10 +223,12 @@ O aplicativo armazena dados em diretórios padronizados pelo sistema operacional
   - Linux: `~/.local/share/br.edu.ifes.researchhub/hub.db`
   - Windows: `%APPDATA%\br.edu.ifes.researchhub\hub.db`
   - macOS: `~/Library/Application Support/br.edu.ifes.researchhub/hub.db`
-- **Token de Acesso GitHub (`github_token`)**:
-  - Gravado com máscara restrita POSIX `0600` (leitura e escrita exclusivas do usuário corrente).
+- **Tokens (`sync_config.json`, no mesmo diretório)**:
+  - Guarda o PAT do GitHub e a chave de API do Gemini em texto puro. No Linux o arquivo recebe permissão POSIX `0600` (leitura e escrita só do usuário corrente); no Windows, as permissões padrão da pasta do usuário.
+- **Snapshots (`snapshots/`, no mesmo diretório)**:
+  - Cópia completa do banco criada antes de cada importação. Não são apagados automaticamente; remova os antigos manualmente se o espaço em disco for um problema.
 - **Rede**:
-  - Funciona 100% desconectado da internet. A conectividade com `api.github.com` e `raw.githubusercontent.com` é exigida exclusivamente quando o usuário aciona os recursos da aba de sincronização remota.
+  - Funciona 100% desconectado da internet. Há conexão apenas quando o usuário aciona um recurso remoto: `api.github.com` e `raw.githubusercontent.com` na sincronização com o GitHub, e `generativelanguage.googleapis.com` no Assistente de IA.
   - Para repositórios privados ou envio de commits, é necessário um **Personal Access Token (PAT)** clássico ou fine-grained com escopo `repo`.
 
 ---
@@ -225,8 +243,7 @@ Instaladores pré-compilados prontos para uso são distribuídos na [página ofi
   - `.rpm`: Instalador nativo para Fedora, RHEL e openSUSE.
 - **Windows**:
   - `.exe` (NSIS Installer) ou `.msi`.
-- **macOS**:
-  - `.dmg` ou pacote `.app` universal (Intel e Apple Silicon).
+- **macOS**: não suportado (veja [Sistemas Operacionais Suportados](#sistemas-operacionais-suportados)).
 
 > ℹ️ **Nota para usuários Windows:**
 > Na primeira execução, o Windows SmartScreen pode apresentar a mensagem *"O Windows protegeu o computador"*. Clique em **Mais informações** → **Executar assim mesmo**. Esse aviso ocorre porque os instaladores de releases abertas não possuem assinatura de certificado digital comercial EV.
@@ -237,9 +254,10 @@ Instaladores pré-compilados prontos para uso são distribuídos na [página ofi
 
 1. **Autenticação**:
    - Usuário padrão semeado: `admin@admin.com` / `admin123`.
-   - Você também pode criar novas contas locais na tela `/register`.
+   - Novas contas locais podem ser criadas na tela `/register`.
+   - ⚠️ A senha padrão não é trocada automaticamente e o cadastro está aberto a quem tiver acesso à máquina. Todas as contas têm o mesmo perfil (Admin).
 2. **Seleção de Projeto**:
-   - Na tela principal `/projects`, escolha trabalhar no **Horizon** (15 entidades acadêmicas), no **SRC** (extensão e ensino) ou no **Egressos** (21 arquivos JSON de carreira e renda).
+   - Na tela principal `/projects`, escolha trabalhar no **Horizon** ou **Horizon Legacy** (15 entidades acadêmicas), no **SRC** (extensão e ensino), no **Egressos** (21 arquivos JSON de carreira e renda) ou no **Egressos — Dados** (39 datasets, acesso restrito).
 3. **Importação de Dados**:
    - **Horizon**: Carregue o arquivo `exports_canonical.zip` (formato atual somente JSON ou legado com Parquet) via botão de diálogo ou arrastando o arquivo para a janela.
    - **SRC**: Carregue o arquivo `src_consolidado.json`.
@@ -248,6 +266,7 @@ Instaladores pré-compilados prontos para uso são distribuídos na [página ofi
 4. **Curadoria**:
    - Navegue pelas entidades ou pelas 21 abas do Egressos, utilize a busca global e busca direta por ID, filtre e ordene colunas.
    - Edite registros inline, escolha se deseja propagar alterações compartilhadas entre tabelas (no Egressos), gerencie participações (no SRC) ou funda duplicatas de forma transacional (no Horizon).
+   - ⚠️ A propagação do Egressos encontra os registros relacionados pelo nome ou rótulo: com homônimos, pode alterar ou excluir o registro de outra pessoa ou empresa. Revise antes de marcar "propagar".
 5. **Exportação**:
    - Gere o pacote canônico ou a pasta `dados/` com os 21 arquivos `.json` de volta com fidelidade total de tipos de dados e estrutura preservada.
 
@@ -261,12 +280,16 @@ O projeto inclui um `Makefile` automatizado na raiz para facilitar o fluxo diár
 
 ```bash
 make build         # Instala dependências do frontend (npm install)
-make dev           # Executa o aplicativo em modo desktop com hot-reload (Cargo + Astro)
-make test          # Executa a suíte completa de testes: cargo test + vitest
+make dev           # Executa o aplicativo em modo desktop com hot-reload (exige o Tauri CLI; usa o banco real)
+make test          # Suíte completa: vitest, build do frontend e cargo test (o build é exigido pelo cargo test)
 make bundle        # Compila os instaladores nativos de distribuição da plataforma atual
 make docker-bundle # Compila instaladores Linux reproduzíveis dentro de contêiner Ubuntu 24.04
 make clean         # Limpa artefatos de build (target, dist, node_modules)
 ```
+
+O `make` usa o `cargo` do PATH. Para outro binário: `make dev CARGO=/caminho/para/cargo`.
+
+Os testes end-to-end (`npm --prefix frontend run test:e2e`) usam WebdriverIO + `tauri-driver` e precisam do `WebKitWebDriver`, que nem todas as distribuições empacotam (o Arch Linux, por exemplo, não). Eles não rodam no CI.
 
 ### Build em Contêiner Docker
 
@@ -289,7 +312,21 @@ chmod +x ResearchHub_*.AppImage
 
 ## Notas de Versão (Patch Notes / Changelog)
 
-### v1.5.0 (Atual — Feature 035: Espaço de Dados do Projeto Egressos, CRUD nas 21 Tabelas & Sincronização GitHub de Pasta)
+### Não lançado (branch `fix/031-merge-integrity`)
+- **Fusão de registros (SEP-031, B-04, B-04b, B-09)**: o campo resolvido segue a entidade (nome ou título); as listas de vínculos dos duplicados são unidas ao principal; as referências aos duplicados em outras tabelas passam a apontar para o principal; fusões com menos de dois registros, com registros repetidos ou sem campo resolvido são recusadas sem alterar nada. Antes, a fusão de artigos, produções e premiações apagava os duplicados sem aplicar o título informado.
+- **Fluxo de curadoria (SEP-031, B-01 a B-07)**: o formulário de edição passa a mostrar e gravar o registro aberto (antes, abrir outro registro com o formulário aberto gravava os dados do anterior); a seleção para fusão é limpa a cada nova listagem; a busca exibe sempre o resultado da última consulta; a paginação recua para a última página válida após exclusões; a sessão guarda o usuário em forma canônica; a sessão é verificada antes de abrir diálogos de arquivo. As mesmas correções valem para as telas do SRC (incluindo o editor de participações), do Egressos e do Egressos — Dados.
+- **Build**: `make` usa o `cargo` do PATH; `make test` compila o frontend antes do `cargo test`; testes do Vitest funcionam no Node 25+.
+
+### v1.6.0 (Features 036–042)
+- **Bolsistas × Cota (SEP-043)**: página de contagens agregadas de bolsistas por cota e sexo, a partir de listagens de matrícula locais, com supressão de células pequenas.
+- **Egressos — Dados (SEP-036, SEP-037)**: aba com os 39 datasets do repositório `egressos-dados`, acesso restrito a membros da organização `ifesserra-lab` no GitHub, CRUD, importação/exportação e sincronização.
+- **Branches no upload e upload do SRC (SEP-038)**: o upload cria uma nova branch por padrão ou envia para uma branch escolhida; o upload do SRC, antes bloqueado, foi liberado e envia o JSON completo, com dados pessoais.
+- **Horizon (nova versão canônica) e Horizon Legacy (SEP-039)**: as duas bases convivem em abas e tabelas isoladas.
+- **Dashboards analíticos e indicador de status de projetos (SEP-040)**, com a coluna `linkedin_url` nas pessoas.
+- **Filtros avançados e gráficos personalizados (SEP-041)** nas 5 abas.
+- **Assistente de IA com Google Gemini (SEP-042)** nas 5 abas.
+
+### v1.5.0 (Feature 035: Espaço de Dados do Projeto Egressos, CRUD nas 21 Tabelas & Sincronização GitHub de Pasta)
 - **Novo Projeto Egressos (`/egressos` e `/egressos/tabelas`)**:
   - Terceiro cartão no seletor de projetos (`/projects`) dedicado ao ecossistema de dados de **Carreira e Renda de Egressos**.
   - Migração relacional `003_egressos_tables.sql` (`egressos_files`, `egressos_rows`, `egressos_meta`) com isolamento total das tabelas do Horizon e do SRC.
@@ -312,7 +349,7 @@ chmod +x ResearchHub_*.AppImage
   - Suporte a links raw e assets de release do GitHub.
   - Envio (*upload*) do pacote canônico do Horizon para o GitHub via Git Data API (criação direta de commits atômicos sem clonar o repositório).
   - Gerenciamento local seguro de Personal Access Token (PAT) com arquivo protegido em `0600`, teste de escopos e remoção com zero vestígios.
-  - Política de proteção de dados pessoais: bloqueio estrito de envio de dados do SRC para repositórios remotos devido à presença de dados sensíveis (LGPD / PII).
+  - Política de proteção de dados pessoais: bloqueio do envio de dados do SRC para repositórios remotos (LGPD / PII). *Revogado na v1.6.0 (SEP-038).*
   - Suporte a arquivos de exportação de até 100 MB com validações atômicas e snapshots automáticos pré-importação.
 - **Suporte a Pacotes Canônicos Aninhados**:
   - Abertura e ingestão transparente de arquivos ZIP aninhados ou pastas com subdiretórios no pacote canônico.
@@ -340,7 +377,7 @@ chmod +x ResearchHub_*.AppImage
 ### v1.2.0 (Release v1.2.0 — Feature 030 & 031)
 - **Busca por Identificador (SEP-030)**:
   - Campo de busca com suporte a busca direta por ID numérico em todas as entidades do Horizon.
-- **Correções Críticas do Fluxo de Curadoria (SEP-031)**:
+- **Correções Críticas do Fluxo de Curadoria (SEP-031)** — *nota: estas correções foram especificadas nesta versão, mas não chegaram ao código; foram implementadas apenas na branch `fix/031-merge-integrity` (veja "Não lançado"). B-08 foi resolvida pela SEP-032.*:
   - *B-01*: Correção de estado obsoleto no formulário de edição ao alternar alvos de visualização.
   - *B-02*: Reposicionamento automático da paginação para a última página válida após exclusão de registros.
   - *B-03*: Limpeza automática da seleção de fusão após deleções, buscas ou troca de página.

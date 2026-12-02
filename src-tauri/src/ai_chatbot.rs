@@ -2096,3 +2096,36 @@ Tabela 2:
         assert!(decoded.contains("Vitória"));
     }
 }
+
+/// SEP-043 (T073, R14): nenhuma tabela `lc_*` chega ao contexto da IA.
+#[cfg(test)]
+mod lc_exclusao {
+    use super::*;
+    use crate::listagens_cota::fixtures::{
+        semear_sentinelas_lc, SENTINELA_LC_COTA, SENTINELA_LC_NOME,
+    };
+
+    #[test]
+    fn nenhum_escopo_novo_foi_adicionado() {
+        assert_eq!(
+            VALID_SCOPES,
+            &["horizon-v2", "horizon", "src", "egressos", "egressos-dados"]
+        );
+        assert!(validate_scope("listagens-cota").is_err());
+        assert!(validate_scope("lc_matriculas").is_err());
+    }
+
+    #[test]
+    fn contexto_de_todos_os_escopos_nao_contem_lc() {
+        let conn = crate::db::open_in_memory().unwrap();
+        semear_sentinelas_lc(&conn);
+        for scope in VALID_SCOPES {
+            let ctx = build_workspace_context(&conn, scope, "quantos bolsistas por cota?").unwrap();
+            let json = serde_json::to_string(&ctx).unwrap();
+            assert!(!json.contains(SENTINELA_LC_NOME), "{scope}: nome vazou");
+            assert!(!json.contains(SENTINELA_LC_COTA), "{scope}: cota vazou");
+            assert!(!json.contains("lc_"), "{scope}: tabela lc_* listada");
+            assert!(!json.contains("MATSENTINELA"), "{scope}: matrícula vazou");
+        }
+    }
+}
