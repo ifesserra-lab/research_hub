@@ -8,6 +8,7 @@ pub mod egressos_domain;
 pub mod export;
 pub mod import;
 pub mod json_io;
+pub mod listagens_cota;
 pub mod parquet_io;
 pub mod db;
 pub mod error;
@@ -172,6 +173,11 @@ pub fn run() {
             commands::egressos_dados_get_envelope,
             commands::egressos_dados_update_envelope,
             commands::egressos_dados_import_dir,
+            commands::listagens_cota_status,
+            commands::listagens_cota_import,
+            commands::listagens_cota_get_view,
+            commands::listagens_cota_list_review,
+            commands::listagens_cota_clear,
             commands::egressos_dados_export_dir,
             commands::egressos_dados_list_snapshots,
             commands::egressos_dados_sync_get_config,
@@ -209,6 +215,7 @@ pub(crate) const ROUTES: &[&str] = &[
     "/egressos/tabelas",
     "/egressos-dados",
     "/egressos-dados/controle",
+    "/egressos-dados/listagens",
     "/dashboard/researchers",
     "/dashboard/articles",
     "/dashboard/groups",
@@ -299,13 +306,13 @@ mod tests {
     /// Guarda contra regressao silenciosa: se uma pagina for adicionada em
     /// `frontend/src/pages/dashboard/` ou `frontend/src/pages/horizon/` sem entrar
     /// em ROUTES, a contagem denuncia.
-    /// SEP-042: raiz + login + projects + dashboard (1 + 15 + 1) + horizon (1 + 15 + 1) + src (3) + egressos (3) + egressos-dados (3) = 46.
+    /// SEP-043: + /egressos-dados/listagens (47). SEP-042: raiz + login + projects + dashboard (1 + 15 + 1) + horizon (1 + 15 + 1) + src (3) + egressos (3) + egressos-dados (4) = 47.
     #[test]
     fn contagem_de_rotas_bate_com_o_menu_lateral() {
         assert_eq!(
             ROUTES.len(),
-            46,
-            "ROUTES deve cobrir raiz + login + projects + dashboard (17) + horizon (17) + /src (3) + /egressos (3) + /egressos-dados (3)"
+            47,
+            "ROUTES deve cobrir raiz + login + projects + dashboard (17) + horizon (17) + /src (3) + /egressos (3) + /egressos-dados (4)"
         );
     }
 

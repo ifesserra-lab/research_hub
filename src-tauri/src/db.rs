@@ -15,6 +15,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/006_person_linkedin_url.sql"),
     include_str!("../migrations/007_custom_dashboard_charts.sql"),
     include_str!("../migrations/008_ai_chat_messages.sql"),
+    include_str!("../migrations/009_listagens_cota.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -122,7 +123,8 @@ mod tests {
     /// SEP-033: +3 tabelas do domínio SRC (src_meta, src_acoes, src_participacoes).
     /// SEP-035: +2 tabelas do domínio Egressos (egressos_files, egressos_rows).
     /// SEP-037: +2 tabelas do domínio Egressos-Dados (egressos_dados_files, egressos_dados_rows).
-    /// SEP-042: +1 tabela ai_chat_messages (40 tabelas no total).
+    /// SEP-042: +1 tabela ai_chat_messages.
+    /// SEP-043: +4 tabelas lc_* das listagens de matrícula (44 tabelas no total).
     #[test]
     fn migration_creates_nineteen_tables() {
         let conn = open_in_memory().unwrap();
@@ -135,9 +137,53 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 40,
-            "esperado 40 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages)"
+            count, 44,
+            "esperado 44 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota)"
         );
+    }
+
+    /// SEP-043 T002: esquema das listagens; nenhuma coluna de nascimento (FR-004).
+    #[test]
+    fn listagens_cota_schema_has_no_birth_columns() {
+        let conn = open_in_memory().unwrap();
+        let uv: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(uv, 9);
+        for t in ["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"] {
+            let cols = table_columns(&conn, t);
+            assert!(!cols.is_empty(), "tabela ausente: {t}");
+            for c in &cols {
+                let c = c.to_lowercase();
+                assert!(
+                    !c.contains("nascimento") && !c.contains("birth") && !c.contains("data_nasc"),
+                    "{t}.{c} guarda nascimento"
+                );
+            }
+        }
+        let ddl: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE name='lc_arquivos'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(ddl.contains("UNIQUE (ano, semestre)"));
+        assert!(ddl.contains("CHECK (semestre IN (1, 2))"));
+        conn.execute(
+            "INSERT INTO lc_pessoas (id, chave, nome_normalizado) VALUES (1,'P000001','ana teste')",
+            [],
+        )
+        .unwrap();
+        let ins = |sexo: &str, m: &str| {
+            conn.execute(
+                "INSERT INTO lc_matriculas (matricula, pessoa_id, curso, situacao, sexo, \
+                 forma_ingresso, cota, periodo_mais_recente) VALUES (?1,1,'c','s',?2,'f',NULL,1)",
+                rusqlite::params![m, sexo],
+            )
+        };
+        assert!(ins("F", "m1").is_ok());
+        assert!(ins("M", "m2").is_ok());
+        assert!(ins("N", "m3").is_ok());
+        assert!(ins("X", "m4").is_err());
     }
 
     #[test]

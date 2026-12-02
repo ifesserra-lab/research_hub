@@ -244,6 +244,51 @@ pub fn exported() -> impl Iterator<Item = &'static EntityDef> {
     ENTITIES.iter().filter(|e| e.exported)
 }
 
+/// SEP-043: dados sensíveis das listagens de matrícula. Seção própria —
+/// nenhum `by_*_route` a resolve e nada aqui é exportado (FR-024, FR-027).
+pub const LISTAGENS_COTA_ENTITIES: &[EntityDef] = &[
+    EntityDef {
+        route: "lc_arquivos",
+        table: "lc_arquivos",
+        columns: &[
+            "id", "nome_arquivo", "ano", "semestre", "linhas_lidas", "linhas_validas",
+            "linhas_rejeitadas", "avisos_json", "importado_em",
+        ],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_pessoas",
+        table: "lc_pessoas",
+        columns: &["id", "chave", "nome_normalizado"],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_matriculas",
+        table: "lc_matriculas",
+        columns: &[
+            "matricula", "pessoa_id", "curso", "situacao", "sexo", "forma_ingresso", "cota",
+            "periodo_mais_recente",
+        ],
+        search_column: None,
+        exported: false,
+    },
+    EntityDef {
+        route: "lc_matricula_periodos",
+        table: "lc_matricula_periodos",
+        columns: &["matricula", "periodo"],
+        search_column: None,
+        exported: false,
+    },
+];
+
+/// As 4 tabelas `lc_*` (a remoção em cascata cobre a ordem); usado por
+/// `limpar` e pela higienização de cópias de snapshot.
+pub fn listagens_cota_tables() -> impl Iterator<Item = &'static str> {
+    LISTAGENS_COTA_ENTITIES.iter().map(|e| e.table)
+}
+
 /// SEP-039: Isolated entity catalog (`hv2_*` SQLite tables) for the new Horizon tab.
 pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
@@ -528,6 +573,23 @@ impl EntityDef {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SEP-043 T004 (R14, FR-027): as tabelas lc_* são dados sensíveis — nenhuma
+    /// rota as resolve e nenhuma é exportada.
+    #[test]
+    fn listagens_cota_tables_are_never_routed_nor_exported() {
+        let tabelas = ["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"];
+        for t in tabelas {
+            assert!(by_route(t).is_err(), "{t} resolvida por by_route");
+            assert!(by_horizon_v2_route(t).is_err(), "{t} resolvida por by_horizon_v2_route");
+            assert!(by_src_route(t).is_err(), "{t} resolvida por by_src_route");
+            assert!(exported().all(|e| e.table != t));
+            assert!(horizon_v2_exported().all(|e| e.table != t));
+        }
+        let declaradas: Vec<_> = listagens_cota_tables().collect();
+        assert_eq!(declaradas, tabelas);
+        assert!(LISTAGENS_COTA_ENTITIES.iter().all(|e| !e.exported));
+    }
 
     /// SEP-031 FR-003/FR-005 (B-04): o campo resolvido da fusão é "name" quando a
     /// entidade o tem, "title" caso contrário, e nenhum quando não há nenhum dos dois.

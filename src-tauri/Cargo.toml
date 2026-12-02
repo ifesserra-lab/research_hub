@@ -44,6 +44,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 url = "2"
 # Conteúdo dos blobs da Git Data API (research R3).
 base64 = "0.22"
+# SEP-043: leitor de .xlsx das listagens de matrícula (research R1); versão pinada,
+# sem features opcionais, reaproveita o zip 2.4.2 já presente.
+calamine = "=0.26.1"
 
 [features]
 # Ligada pelo CLI nos builds de producao. Com ela, generate_context! embute o

@@ -657,3 +657,70 @@ mod tests {
         assert!(!hv2_exported.contains(&"ai_chat_messages"));
     }
 }
+
+/// SEP-043 (T074, R14/SC-008): os ZIPs de exportação (e, por herança, o
+/// upload ao GitHub, que usa os mesmos builders) ignoram as tabelas `lc_*`.
+#[cfg(test)]
+mod lc_exclusao {
+    use super::*;
+    use crate::db;
+    use crate::listagens_cota::fixtures::{
+        semear_sentinelas_lc, SENTINELA_LC_COTA, SENTINELA_LC_NOME,
+    };
+
+    fn entradas(zip_bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+        use std::io::Read;
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(zip_bytes)).unwrap();
+        let mut saida = Vec::new();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut buf = Vec::new();
+            f.read_to_end(&mut buf).unwrap();
+            saida.push((f.name().to_string(), buf));
+        }
+        saida
+    }
+
+    fn contem(bytes: &[u8], agulha: &str) -> bool {
+        bytes.windows(agulha.len()).any(|j| j == agulha.as_bytes())
+    }
+
+    fn com_dados_basicos() -> Connection {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO researchers (id, name) VALUES (1, 'Pesquisador Teste')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name) VALUES (1, 'Pesquisador V2 Teste')",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn zips_com_e_sem_listagens_sao_identicos() {
+        let sem = com_dados_basicos();
+        let com = com_dados_basicos();
+        semear_sentinelas_lc(&com);
+
+        let a = build_archive(&sem, None, |_| {}).unwrap().0;
+        let b = build_archive(&com, None, |_| {}).unwrap().0;
+        assert_eq!(a, b, "build_archive mudou com lc_* populadas");
+        let a2 = build_horizon_v2_archive(&sem, None, |_| {}).unwrap().0;
+        let b2 = build_horizon_v2_archive(&com, None, |_| {}).unwrap().0;
+        assert_eq!(a2, b2, "build_horizon_v2_archive mudou com lc_* populadas");
+
+        for zip_bytes in [&b, &b2] {
+            for (nome, conteudo) in entradas(zip_bytes) {
+                assert!(!nome.starts_with("lc_"), "arquivo lc_* no ZIP: {nome}");
+                assert!(!contem(&conteudo, SENTINELA_LC_NOME), "{nome}");
+                assert!(!contem(&conteudo, SENTINELA_LC_COTA), "{nome}");
+                assert!(!contem(&conteudo, "MATSENTINELA"), "{nome}");
+            }
+            assert!(!contem(zip_bytes, SENTINELA_LC_NOME));
+        }
+    }
+}
