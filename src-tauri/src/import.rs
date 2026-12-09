@@ -9,11 +9,14 @@ use crate::json_io;
 use crate::parquet_io;
 use crate::registry;
 use rusqlite::Connection;
+use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub const ORIGINAL_ARCHIVE: &str = "original.zip";
 pub const HORIZON_V2_ORIGINAL_ARCHIVE: &str = "horizon_v2_original.zip";
+pub const HORIZON_IDS_FILENAME: &str = "horizon_ids_canonical.json";
+pub const MAX_MISSING_HORIZON_ID_SAMPLE: usize = 100;
 
 #[derive(serde::Serialize, Clone, Debug)]
 pub struct TableLoaded {
@@ -21,11 +24,89 @@ pub struct TableLoaded {
     pub rows: usize,
 }
 
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct MissingHorizonIdItem {
+    pub table: String,
+    pub entity_type: String,
+    pub id: i64,
+    pub label: Option<String>,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct MissingHorizonIdByTable {
+    pub table: String,
+    pub entity_type: String,
+    pub missing: usize,
+}
+
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct HorizonIdImportReport {
+    pub catalog_present: bool,
+    pub total_missing: usize,
+    pub by_table: Vec<MissingHorizonIdByTable>,
+    pub sample: Vec<MissingHorizonIdItem>,
+    pub omitted: usize,
+}
+
 #[derive(serde::Serialize, Debug)]
 pub struct ImportSummary {
     pub tables: Vec<TableLoaded>,
     pub total_rows: usize,
     pub snapshot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub horizon_id_report: Option<HorizonIdImportReport>,
+}
+
+/// Lê `horizon_ids_canonical.json` (formato encapsulado `{"ids": [...]}` ou array raiz `[...]`)
+/// e retorna um mapa `(entity_type, id) -> horizon_id` (SEP-044).
+pub fn parse_horizon_ids_catalog(bytes: &[u8]) -> Result<HashMap<(String, i64), String>, AppError> {
+    let parsed: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| {
+        AppError::Validation(format!(
+            "arquivo {HORIZON_IDS_FILENAME} inválido (JSON malformado): {e}"
+        ))
+    })?;
+
+    let entries = match &parsed {
+        serde_json::Value::Array(arr) => arr,
+        serde_json::Value::Object(obj) => obj
+            .get("ids")
+            .and_then(|v| v.as_array())
+            .ok_or_else(|| {
+                AppError::Validation(format!(
+                    "arquivo {HORIZON_IDS_FILENAME} inválido: chave 'ids' ausente ou não é uma lista"
+                ))
+            })?,
+        _ => {
+            return Err(AppError::Validation(format!(
+                "arquivo {HORIZON_IDS_FILENAME} inválido: esperado objeto com 'ids' ou lista JSON"
+            )));
+        }
+    };
+
+    let mut map = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let Some(entity_type) = obj.get("entity_type").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let Some(id) = obj.get("id").and_then(|v| {
+            v.as_i64().or_else(|| v.as_str().and_then(|s| s.parse::<i64>().ok()))
+        }) else {
+            continue;
+        };
+        let Some(horizon_id) = obj
+            .get("horizon_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        map.insert((entity_type.to_string(), id), horizon_id.to_string());
+    }
+    Ok(map)
 }
 
 /// Copy the database aside before the import destroys it (FR-011).
@@ -92,6 +173,7 @@ fn import_archive_with_defs<F>(
     entities: &'static [registry::EntityDef],
     snapshot_prefix: &str,
     original_archive_name: &str,
+    load_horizon_ids: bool,
     mut on_table: F,
 ) -> Result<ImportSummary, AppError>
 where
@@ -190,6 +272,30 @@ where
         )));
     }
 
+    // SEP-044: lê e valida `horizon_ids_canonical.json` antes de qualquer alteração no banco.
+    // Se estiver ausente no pacote, prossegue com aviso (`catalog_present = false`).
+    let (horizon_ids_catalog, catalog_present) = if load_horizon_ids {
+        let catalog_entry = if has(HORIZON_IDS_FILENAME) {
+            Some(HORIZON_IDS_FILENAME.to_string())
+        } else {
+            names
+                .iter()
+                .find(|n| n.ends_with(&format!("/{HORIZON_IDS_FILENAME}")))
+                .cloned()
+        };
+        if let Some(entry_name) = catalog_entry {
+            let mut buf = Vec::new();
+            zip.by_name(&entry_name)
+                .map_err(|e| AppError::Internal(format!("entrada ilegível {entry_name}: {e}")))?
+                .read_to_end(&mut buf)?;
+            (parse_horizon_ids_catalog(&buf)?, true)
+        } else {
+            (HashMap::new(), false)
+        }
+    } else {
+        (HashMap::new(), false)
+    };
+
     // Snapshot only after the package proved complete, and always before rows
     // start disappearing (FR-011).
     let snapshot_path = if has_any_rows_for(conn, exported_defs.iter().copied())? {
@@ -208,6 +314,9 @@ where
 
     let mut loaded = Vec::new();
     let mut total = 0usize;
+    let mut missing_total = 0usize;
+    let mut missing_by_table: Vec<MissingHorizonIdByTable> = Vec::new();
+    let mut missing_sample: Vec<MissingHorizonIdItem> = Vec::new();
 
     for (def, source) in sources {
         let entry = match &source {
@@ -230,17 +339,84 @@ where
             continue;
         }
 
-        let holes: Vec<String> = (1..=table.columns.len()).map(|i| format!("?{i}")).collect();
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            def.table,
-            table.columns.join(", "),
-            holes.join(", ")
-        );
-        {
-            let mut stmt = tx.prepare(&sql)?;
-            for row in &table.rows {
-                stmt.execute(rusqlite::params_from_iter(row.iter()))?;
+        if load_horizon_ids && def.has_horizon_id() {
+            let entity_type = def.horizon_entity_type().unwrap_or(def.canonical_table());
+            let id_idx = table.columns.iter().position(|c| c == "id");
+            let label_idx = def
+                .search_column
+                .and_then(|sc| table.columns.iter().position(|c| c == sc));
+            let existing_hid_idx = table.columns.iter().position(|c| c == "horizon_id");
+
+            let mut insert_cols = table.columns.clone();
+            if existing_hid_idx.is_none() {
+                insert_cols.push("horizon_id".to_string());
+            }
+
+            let holes: Vec<String> = (1..=insert_cols.len()).map(|i| format!("?{i}")).collect();
+            let sql = format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                def.table,
+                insert_cols.join(", "),
+                holes.join(", ")
+            );
+            let mut table_missing = 0usize;
+            {
+                let mut stmt = tx.prepare(&sql)?;
+                for row in &table.rows {
+                    let parsed_id = id_idx
+                        .and_then(|i| row[i].as_deref())
+                        .and_then(|s| s.parse::<i64>().ok());
+                    let resolved_hid = parsed_id
+                        .and_then(|id| {
+                            horizon_ids_catalog
+                                .get(&(entity_type.to_string(), id))
+                                .cloned()
+                        });
+                    if resolved_hid.is_none() {
+                        table_missing += 1;
+                        missing_total += 1;
+                        if missing_sample.len() < MAX_MISSING_HORIZON_ID_SAMPLE {
+                            let label = label_idx
+                                .and_then(|i| row[i].clone())
+                                .filter(|s| !s.trim().is_empty());
+                            missing_sample.push(MissingHorizonIdItem {
+                                table: def.canonical_table().to_string(),
+                                entity_type: entity_type.to_string(),
+                                id: parsed_id.unwrap_or(0),
+                                label,
+                            });
+                        }
+                    }
+
+                    let mut values = row.clone();
+                    if let Some(hid_pos) = existing_hid_idx {
+                        values[hid_pos] = resolved_hid;
+                    } else {
+                        values.push(resolved_hid);
+                    }
+                    stmt.execute(rusqlite::params_from_iter(values.iter()))?;
+                }
+            }
+            if table_missing > 0 {
+                missing_by_table.push(MissingHorizonIdByTable {
+                    table: def.canonical_table().to_string(),
+                    entity_type: entity_type.to_string(),
+                    missing: table_missing,
+                });
+            }
+        } else {
+            let holes: Vec<String> = (1..=table.columns.len()).map(|i| format!("?{i}")).collect();
+            let sql = format!(
+                "INSERT INTO {} ({}) VALUES ({})",
+                def.table,
+                table.columns.join(", "),
+                holes.join(", ")
+            );
+            {
+                let mut stmt = tx.prepare(&sql)?;
+                for row in &table.rows {
+                    stmt.execute(rusqlite::params_from_iter(row.iter()))?;
+                }
             }
         }
 
@@ -255,7 +431,25 @@ where
     // Only after a successful commit is the archive kept for export (FR-010).
     std::fs::write(data_dir.join(original_archive_name), current_bytes.as_ref())?;
 
-    Ok(ImportSummary { tables: loaded, total_rows: total, snapshot: snapshot_path })
+    let horizon_id_report = if load_horizon_ids {
+        let omitted = missing_total.saturating_sub(missing_sample.len());
+        Some(HorizonIdImportReport {
+            catalog_present,
+            total_missing: missing_total,
+            by_table: missing_by_table,
+            sample: missing_sample,
+            omitted,
+        })
+    } else {
+        None
+    };
+
+    Ok(ImportSummary {
+        tables: loaded,
+        total_rows: total,
+        snapshot: snapshot_path,
+        horizon_id_report,
+    })
 }
 
 /// Read the archive and load every canonical table it carries.
@@ -283,13 +477,15 @@ where
         registry::ENTITIES,
         "hub",
         ORIGINAL_ARCHIVE,
+        false,
         on_table,
     )
 }
 
 /// Import the canonical archive into the isolated Horizon v2 tables (`hv2_*`),
 /// keeping `horizon_v2_original.zip` and `horizon-v2-*` snapshots separate
-/// from Horizon Legacy (SEP-039).
+/// from Horizon Legacy (SEP-039) and populating `horizon_id` from
+/// `horizon_ids_canonical.json` (SEP-044).
 pub fn import_horizon_v2_archive<F>(
     conn: &mut Connection,
     archive_bytes: &[u8],
@@ -306,6 +502,7 @@ where
         registry::HORIZON_V2_ENTITIES,
         "horizon-v2",
         HORIZON_V2_ORIGINAL_ARCHIVE,
+        true,
         on_table,
     )
 }
@@ -883,5 +1080,183 @@ mod snapshot_lc {
                 .unwrap();
             assert_eq!(n, esperado, "origem alterada em {t}");
         }
+    }
+}
+
+#[cfg(test)]
+mod horizon_id_tests {
+    use super::*;
+    use crate::db;
+    use std::io::Write;
+
+    fn make_hv2_zip(extra_entries: &[(&str, &str)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
+            let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default();
+            let mut provided = std::collections::HashSet::new();
+            for (name, content) in extra_entries {
+                z.start_file(*name, opts).unwrap();
+                z.write_all(content.as_bytes()).unwrap();
+                provided.insert(*name);
+            }
+            // Garante todas as 15 tabelas canônicas presentes (vazias se não fornecidas).
+            for def in registry::HORIZON_V2_ENTITIES {
+                let fname = format!("{}_canonical.json", def.canonical_table());
+                if !provided.contains(fname.as_str()) {
+                    z.start_file(&fname, opts).unwrap();
+                    z.write_all(b"[]").unwrap();
+                }
+            }
+            z.finish().unwrap();
+        }
+        buf
+    }
+
+    /// SEP-044 T009: lê `horizon_ids_canonical.json` (formato encapsulado `ids` e array raiz),
+    /// associa `horizon_id` pelo par `(entity_type, id)` (incluindo researchers e students -> person),
+    /// e preserva o mesmo `horizon_id` ao reimportar um ZIP com `id` numérico diferente.
+    #[test]
+    fn import_horizon_v2_populates_horizon_id_and_preserves_across_id_changes() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        let zip1 = make_hv2_zip(&[
+            ("researchers_canonical.json", r#"[{"id": 10, "name": "Prof. Ada"}]"#),
+            ("students_canonical.json", r#"[{"id": 20, "name": "Aluna Bia"}]"#),
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{
+                    "rule_version": 1,
+                    "generated_at": "2026-12-01T00:00:00Z",
+                    "ids": [
+                        {"entity_type": "person", "id": 10, "horizon_id": "person:lattes:0000000000000010"},
+                        {"entity_type": "person", "id": 20, "horizon_id": "person:lattes:0000000000000020"},
+                        {"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"}
+                    ]
+                }"#,
+            ),
+        ]);
+
+        let s1 = import_horizon_v2_archive(&mut conn, &zip1, dir.path(), |_| {}).unwrap();
+        assert_eq!(s1.total_rows, 3);
+
+        let r_hid: Option<String> = conn
+            .query_row("SELECT horizon_id FROM hv2_researchers WHERE id = 10", [], |r| r.get(0))
+            .unwrap();
+        let s_hid: Option<String> = conn
+            .query_row("SELECT horizon_id FROM hv2_students WHERE id = 20", [], |r| r.get(0))
+            .unwrap();
+        let c_hid: Option<String> = conn
+            .query_row("SELECT horizon_id FROM hv2_campuses WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(r_hid.as_deref(), Some("person:lattes:0000000000000010"));
+        assert_eq!(s_hid.as_deref(), Some("person:lattes:0000000000000020"));
+        assert_eq!(c_hid.as_deref(), Some("campus:serra"));
+
+        // Segunda importação (array raiz e novo id numérico 999 para Prof. Ada)
+        let zip2 = make_hv2_zip(&[
+            ("researchers_canonical.json", r#"[{"id": 999, "name": "Prof. Ada"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"[{"entity_type": "person", "id": 999, "horizon_id": "person:lattes:0000000000000010"}]"#,
+            ),
+        ]);
+        import_horizon_v2_archive(&mut conn, &zip2, dir.path(), |_| {}).unwrap();
+        let r_hid2: Option<String> = conn
+            .query_row("SELECT horizon_id FROM hv2_researchers WHERE id = 999", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(r_hid2.as_deref(), Some("person:lattes:0000000000000010"));
+    }
+
+    /// SEP-044 T009: `horizon_ids_canonical.json` malformado rejeita a importação antes de alterar o banco.
+    #[test]
+    fn import_horizon_v2_rejects_malformed_horizon_ids_json_without_mutating_db() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (5, 'Original', 'campus:orig')",
+            [],
+        )
+        .unwrap();
+
+        let bad_zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Novo"}]"#),
+            ("horizon_ids_canonical.json", "{json quebrado"),
+        ]);
+
+        let err = import_horizon_v2_archive(&mut conn, &bad_zip, dir.path(), |_| {}).unwrap_err();
+        assert!(matches!(err, AppError::Validation(_)));
+
+        let preserved: String = conn
+            .query_row("SELECT name FROM hv2_campuses WHERE id = 5", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(preserved, "Original");
+    }
+
+    /// SEP-044 T021: `horizon_id_report` cobre 100% preenchido, ausências parciais com rótulo,
+    /// amostra limitada a 100 itens com `omitted`, catálogo ausente (`catalog_present = false`)
+    /// e `None` no Horizon legado.
+    #[test]
+    fn import_horizon_v2_reports_missing_horizon_ids_with_100_item_cap_and_missing_catalog() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1) 100% preenchido
+        let full_zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [{"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"}]}"#,
+            ),
+        ]);
+        let s_full = import_horizon_v2_archive(&mut conn, &full_zip, dir.path(), |_| {}).unwrap();
+        let rep_full = s_full.horizon_id_report.expect("horizon_id_report esperado no hv2");
+        assert!(rep_full.catalog_present);
+        assert_eq!(rep_full.total_missing, 0);
+        assert!(rep_full.by_table.is_empty());
+        assert!(rep_full.sample.is_empty());
+        assert_eq!(rep_full.omitted, 0);
+
+        // 2) Ausências parciais + amostra limitada a 100 itens (105 linhas sem horizon_id)
+        let mut many_campuses = Vec::new();
+        for i in 1..=105 {
+            many_campuses.push(format!(r#"{{"id": {i}, "name": "Campus {i}"}}"#));
+        }
+        let many_json = format!("[{}]", many_campuses.join(","));
+        let partial_zip = make_hv2_zip(&[
+            ("campuses_canonical.json", &many_json),
+            ("researchers_canonical.json", r#"[{"id": 1, "name": "Sem ID"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [{"entity_type": "campus", "id": 1, "horizon_id": "campus:1"}]}"#,
+            ),
+        ]);
+        let s_part = import_horizon_v2_archive(&mut conn, &partial_zip, dir.path(), |_| {}).unwrap();
+        let rep_part = s_part.horizon_id_report.unwrap();
+        assert!(rep_part.catalog_present);
+        // 104 campuses sem id + 1 researcher sem id = 105
+        assert_eq!(rep_part.total_missing, 105);
+        assert_eq!(rep_part.sample.len(), MAX_MISSING_HORIZON_ID_SAMPLE);
+        assert_eq!(rep_part.omitted, 5);
+        assert!(rep_part.by_table.iter().any(|b| b.table == "campuses" && b.missing == 104));
+        assert!(rep_part.by_table.iter().any(|b| b.table == "researchers" && b.entity_type == "person" && b.missing == 1));
+        assert_eq!(rep_part.sample[0].label.as_deref(), Some("Sem ID"));
+
+        // 3) Catálogo ausente no ZIP: prossegue com catalog_present = false
+        let no_cat_zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+        ]);
+        let s_nocat = import_horizon_v2_archive(&mut conn, &no_cat_zip, dir.path(), |_| {}).unwrap();
+        let rep_nocat = s_nocat.horizon_id_report.unwrap();
+        assert!(!rep_nocat.catalog_present);
+        assert_eq!(rep_nocat.total_missing, 1);
+        assert_eq!(rep_nocat.sample.len(), 1);
+        assert_eq!(rep_nocat.sample[0].id, 1);
+
+        // 4) Horizon legado nunca emite horizon_id_report
+        let s_legacy = import_archive(&mut conn, &full_zip, dir.path(), |_| {}).unwrap();
+        assert!(s_legacy.horizon_id_report.is_none());
     }
 }

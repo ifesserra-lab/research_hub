@@ -16,6 +16,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_custom_dashboard_charts.sql"),
     include_str!("../migrations/008_ai_chat_messages.sql"),
     include_str!("../migrations/009_listagens_cota.sql"),
+    include_str!("../migrations/010_horizon_v2_horizon_id.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -147,7 +148,7 @@ mod tests {
     fn listagens_cota_schema_has_no_birth_columns() {
         let conn = open_in_memory().unwrap();
         let uv: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(uv, 9);
+        assert!(uv >= 9);
         for t in ["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"] {
             let cols = table_columns(&conn, t);
             assert!(!cols.is_empty(), "tabela ausente: {t}");
@@ -234,10 +235,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(table_columns(&conn, "hv2_researchers").len(), 22);
+        assert_eq!(table_columns(&conn, "hv2_researchers").len(), 23);
         assert!(table_columns(&conn, "hv2_researchers").iter().any(|c| c == "linkedin_url"));
-        assert_eq!(table_columns(&conn, "hv2_students").len(), 22);
+        assert!(table_columns(&conn, "hv2_researchers").iter().any(|c| c == "horizon_id"));
+        assert_eq!(table_columns(&conn, "hv2_students").len(), 23);
         assert!(table_columns(&conn, "hv2_students").iter().any(|c| c == "linkedin_url"));
+        assert!(table_columns(&conn, "hv2_students").iter().any(|c| c == "horizon_id"));
     }
 
     /// SEP-037 T002: o domínio Egressos-Dados tem tabelas próprias (`egressos_dados_files` e
@@ -581,5 +584,71 @@ mod tests {
         let exported: Vec<&str> = registry::exported().map(|e| e.route).collect();
         assert_eq!(exported.len(), 15);
         assert!(!exported.contains(&"admins"));
+    }
+
+    /// SEP-044 T002: migração 010 adiciona `horizon_id TEXT` e índice em todas
+    /// as 15 tabelas `hv2_*`, mantendo tabelas legadas sem `horizon_id`.
+    #[test]
+    fn migration_010_adds_horizon_id_column_and_index_to_all_hv2_tables() {
+        let conn = open_in_memory().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert!(version >= 10, "user_version esperado >= 10, obtido {version}");
+
+        for def in registry::HORIZON_V2_ENTITIES {
+            let cols = table_columns(&conn, def.table);
+            assert!(
+                cols.iter().any(|c| c == "horizon_id"),
+                "{}: coluna horizon_id ausente",
+                def.table
+            );
+            let idx_name = format!("idx_{}_horizon_id", def.table);
+            let idx_exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [&idx_name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx_exists, 1, "{}: índice {idx_name} ausente", def.table);
+        }
+
+        // Tabelas legadas não devem ser alteradas pela migração 010.
+        for legacy in registry::ENTITIES {
+            let cols = table_columns(&conn, legacy.table);
+            assert!(
+                !cols.iter().any(|c| c == "horizon_id"),
+                "tabela legada {} não deveria receber horizon_id",
+                legacy.table
+            );
+        }
+    }
+
+    /// SEP-044 T002: migração 010 atualiza automaticamente bancos existentes na versão 9
+    /// sem perder os registros já carregados.
+    #[test]
+    fn migration_010_upgrades_existing_v9_database_without_data_loss() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(9).enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name) VALUES (7, 'Campus Serra')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let (name, hid): (String, Option<String>) = conn
+            .query_row(
+                "SELECT name, horizon_id FROM hv2_campuses WHERE id = 7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Campus Serra");
+        assert_eq!(hid, None);
     }
 }

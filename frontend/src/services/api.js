@@ -390,6 +390,9 @@ const ROUTES = [
       childType: b.child_type, childId: b.child_id,
     })],
 
+  [/^\/horizon-v2\/([^/?]+)\/by-horizon-id$/, 'GET', (m, _b, q) =>
+    invoke('hv2_get_by_horizon_id', { entity: m[1], horizonId: q.get('horizon_id') ?? '' })],
+
   [/^\/horizon-v2\/([^/?]+)\/(\d+)$/, 'GET', (m) =>
     invoke('hv2_get_entity', { entity: m[1], id: Number(m[2]) })],
 

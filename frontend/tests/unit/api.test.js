@@ -1078,3 +1078,15 @@ describe('SEP-043 listagens-cota routes', () => {
     expect(handler).toHaveBeenCalledWith({ fase: 'lendo', arquivos_feitos: 1, arquivos_total: 2 });
   });
 });
+
+describe('SEP-044 Horizon v2 horizon_id routing', () => {
+  it('routes GET /horizon-v2/:route/by-horizon-id?horizon_id=... to hv2_get_by_horizon_id', async () => {
+    invoke.mockResolvedValue({ id: 10, horizon_id: 'person:lattes:0059221043399777' });
+    const hid = 'person:lattes:0059221043399777';
+    await apiFetch(`/horizon-v2/researchers/by-horizon-id?horizon_id=${encodeURIComponent(hid)}`);
+    expect(invoke).toHaveBeenCalledWith('hv2_get_by_horizon_id', {
+      entity: 'researchers',
+      horizonId: hid,
+    });
+  });
+});

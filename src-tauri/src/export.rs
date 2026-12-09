@@ -138,7 +138,14 @@ fn read_table(
             orig_types,
         ),
         // No original archive: everything goes out as text, the degraded path.
-        None => (cols.iter().map(|c| (*c).to_string()).collect(), HashMap::new()),
+        // Local-only `horizon_id` (SEP-044) is never emitted into `*_canonical.json`.
+        None => (
+            cols.iter()
+                .filter(|&&c| c != "horizon_id")
+                .map(|c| (*c).to_string())
+                .collect(),
+            HashMap::new(),
+        ),
     };
 
     Ok(TableData { order, types, values, rows })
@@ -722,5 +729,49 @@ mod lc_exclusao {
             }
             assert!(!contem(zip_bytes, SENTINELA_LC_NOME));
         }
+    }
+
+    /// SEP-044 T004: `build_horizon_v2_archive` nunca vaza a coluna local `horizon_id`
+    /// para `*_canonical.json` (nem com original.zip nem no caminho degradado sem original).
+    #[test]
+    fn horizon_v2_export_never_leaks_horizon_id_column() {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        // Caminho degradado (sem original.zip)
+        let (zip_no_orig, _, _) = build_horizon_v2_archive(&conn, None, |_| {}).unwrap();
+        let mut arc = zip::ZipArchive::new(std::io::Cursor::new(&zip_no_orig)).unwrap();
+        let mut raw = String::new();
+        arc.by_name("campuses_canonical.json").unwrap().read_to_string(&mut raw).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].as_object().unwrap().get("horizon_id").is_none(),
+            "horizon_id vazou no export degradado: {raw}"
+        );
+
+        // Caminho com original.zip que não tinha horizon_id
+        let mut orig_bytes = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut orig_bytes));
+            let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default();
+            z.start_file("campuses_canonical.json", opts).unwrap();
+            z.write_all(br#"[{"id": 1, "name": "Serra"}]"#).unwrap();
+            z.finish().unwrap();
+        }
+        let (zip_with_orig, _, _) =
+            build_horizon_v2_archive(&conn, Some(&orig_bytes), |_| {}).unwrap();
+        let mut arc2 = zip::ZipArchive::new(std::io::Cursor::new(&zip_with_orig)).unwrap();
+        let mut raw2 = String::new();
+        arc2.by_name("campuses_canonical.json").unwrap().read_to_string(&mut raw2).unwrap();
+        let rows2: Vec<serde_json::Value> = serde_json::from_str(&raw2).unwrap();
+        assert!(
+            rows2[0].as_object().unwrap().get("horizon_id").is_none(),
+            "horizon_id vazou no export com original: {raw2}"
+        );
     }
 }

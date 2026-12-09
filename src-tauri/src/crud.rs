@@ -105,25 +105,47 @@ fn list_with_def(
     // wildcards escaped as literal text.
     let like = term.map(|t| format!("%{}%", escape_like(t)));
 
-    // WHERE shapes per the 030 data-model grammar (T1–T4). Explicit `?N`
-    // numbering lets the relevance ORDER BY reuse `?1` (research D2/D3).
-    let (where_sql, bind): (String, Vec<SqlValue>) = match (id, &like, def.search_column) {
-        // Numeric in an entity with a searchable column: id OR text (FR-004).
-        (Some(id_val), Some(pattern), Some(col)) => (
+    // WHERE shapes per the 030 data-model grammar (T1–T4) + SEP-044 `horizon_id`
+    // search for Horizon v2 entities. Explicit `?N` numbering lets the relevance
+    // ORDER BY reuse `?1` (research D2/D3).
+    let has_hid = def.has_horizon_id();
+    let (where_sql, bind): (String, Vec<SqlValue>) = match (id, &like, def.search_column, has_hid) {
+        // Numeric in an entity with a searchable column + horizon_id (SEP-044).
+        (Some(id_val), Some(pattern), Some(col), true) => (
+            format!(" WHERE (id = ?1 OR {col} LIKE ?2 ESCAPE '\\' OR horizon_id LIKE ?2 ESCAPE '\\')"),
+            vec![SqlValue::Integer(id_val), SqlValue::Text(pattern.clone())],
+        ),
+        // Numeric in an entity with a searchable column (legacy): id OR text (FR-004).
+        (Some(id_val), Some(pattern), Some(col), false) => (
             format!(" WHERE (id = ?1 OR {col} LIKE ?2 ESCAPE '\\')"),
             vec![SqlValue::Integer(id_val), SqlValue::Text(pattern.clone())],
         ),
+        // Numeric in an entity without search_column + horizon_id (SEP-044).
+        (Some(id_val), Some(pattern), None, true) => (
+            " WHERE (id = ?1 OR horizon_id LIKE ?2 ESCAPE '\\')".to_string(),
+            vec![SqlValue::Integer(id_val), SqlValue::Text(pattern.clone())],
+        ),
         // Numeric in an entity without one: the id is all there is (FR-006).
-        (Some(id_val), _, None) => (
+        (Some(id_val), _, None, false) => (
             " WHERE id = ?1".to_string(),
             vec![SqlValue::Integer(id_val)],
         ),
-        // Text-only: exactly today's filter, unchanged (FR-005).
-        (None, Some(pattern), Some(col)) => (
+        // Text-only with searchable column + horizon_id (SEP-044).
+        (None, Some(pattern), Some(col), true) => (
+            format!(" WHERE ({col} LIKE ?1 ESCAPE '\\' OR horizon_id LIKE ?1 ESCAPE '\\')"),
+            vec![SqlValue::Text(pattern.clone())],
+        ),
+        // Text-only (legacy): exactly today's filter, unchanged (FR-005).
+        (None, Some(pattern), Some(col), false) => (
             format!(" WHERE {col} LIKE ?1 ESCAPE '\\'"),
             vec![SqlValue::Text(pattern.clone())],
         ),
-        // No usable term (also covers text terms on no-column entities,
+        // Text-only without searchable column + horizon_id (e.g. hv2_proficiencies, SEP-044).
+        (None, Some(pattern), None, true) => (
+            " WHERE horizon_id LIKE ?1 ESCAPE '\\'".to_string(),
+            vec![SqlValue::Text(pattern.clone())],
+        ),
+        // No usable term (also covers text terms on no-column legacy entities,
         // which stay ignored — FR-007 parity).
         _ => (String::new(), Vec::new()),
     };
@@ -254,9 +276,10 @@ fn update_with_def(
     get_with_def(conn, def, id)?;
 
     // The path id wins over any id in the body (parity with FastAPI).
+    // `horizon_id` is assigned by the ETL on import and is read-only (SEP-044).
     let fields: Vec<_> = sanitize(def, payload)
         .into_iter()
-        .filter(|(c, _)| *c != "id")
+        .filter(|(c, _)| *c != "id" && *c != "horizon_id")
         .collect();
 
     if !fields.is_empty() {
@@ -374,6 +397,58 @@ pub fn hv2_list_filtered(
 pub fn hv2_get(conn: &Connection, route: &str, id: i64) -> Result<Record, AppError> {
     let def = registry::by_horizon_v2_route(route)?;
     get_with_def(conn, def, id)
+}
+
+/// Look up a Horizon v2 record directly by its stable `horizon_id` (SEP-044).
+pub fn hv2_get_by_horizon_id(
+    conn: &Connection,
+    route: &str,
+    horizon_id: &str,
+) -> Result<Record, AppError> {
+    let def = registry::by_horizon_v2_route(route)?;
+    let trimmed = horizon_id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let sql = format!(
+        "SELECT {} FROM {} WHERE horizon_id = ?1 LIMIT 1",
+        def.columns.join(", "),
+        def.table
+    );
+    conn.query_row(&sql, [trimmed], |r| row_to_record(r, def.columns))
+        .map_err(|e| match e {
+            rusqlite::Error::QueryReturnedNoRows => AppError::NotFound,
+            other => other.into(),
+        })
+}
+
+/// Resolve a Horizon v2 record by `(entity_type, horizon_id)` across all `hv2_*` tables
+/// mapped to that `entity_type` (e.g., `"person"` checks `hv2_researchers` and `hv2_students`).
+pub fn hv2_resolve_by_horizon_id(
+    conn: &Connection,
+    entity_type: &str,
+    horizon_id: &str,
+) -> Result<(&'static str, Record), AppError> {
+    let trimmed = horizon_id.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::NotFound);
+    }
+    let mut matched_any_def = false;
+    for def in registry::HORIZON_V2_ENTITIES {
+        if def.horizon_entity_type() != Some(entity_type) {
+            continue;
+        }
+        matched_any_def = true;
+        match hv2_get_by_horizon_id(conn, def.route, trimmed) {
+            Ok(rec) => return Ok((def.route, rec)),
+            Err(AppError::NotFound) => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    if !matched_any_def {
+        return Err(AppError::UnknownEntity(entity_type.to_string()));
+    }
+    Err(AppError::NotFound)
 }
 
 pub fn hv2_create(conn: &Connection, route: &str, payload: &Record) -> Result<Record, AppError> {
@@ -833,5 +908,102 @@ mod tests {
         let or_json = r#"{"logic":"or","rules":[{"field":"status","operator":"equals","value":"Concluded"},{"field":"campus","operator":"contains","value":"Vitória"}]}"#;
         let p_or = hv2_list_filtered(&conn, "initiatives", None, None, None, None, None, Some(or_json)).unwrap();
         assert_eq!(p_or.total, 2);
+    }
+
+    /// SEP-044 T010: resolução direta por `horizon_id`, criação manual com `horizon_id = NULL`
+    /// e imutabilidade de `horizon_id` em `hv2_update`.
+    #[test]
+    fn hv2_identity_lookup_and_readonly_horizon_id() {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (10, 'Ada', 'person:lattes:10')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_students (id, name, horizon_id) VALUES (20, 'Bia', 'person:lattes:20')",
+            [],
+        )
+        .unwrap();
+
+        let got = hv2_get_by_horizon_id(&conn, "researchers", "person:lattes:10").unwrap();
+        assert_eq!(got["id"], json!(10));
+        assert_eq!(got["horizon_id"], json!("person:lattes:10"));
+        assert!(matches!(
+            hv2_get_by_horizon_id(&conn, "researchers", "person:lattes:inexistente"),
+            Err(AppError::NotFound)
+        ));
+
+        // Resolução por entity_type encontra tanto em researchers quanto em students
+        let (route_r, rec_r) = hv2_resolve_by_horizon_id(&conn, "person", "person:lattes:10").unwrap();
+        assert_eq!(route_r, "researchers");
+        assert_eq!(rec_r["name"], json!("Ada"));
+
+        let (route_s, rec_s) = hv2_resolve_by_horizon_id(&conn, "person", "person:lattes:20").unwrap();
+        assert_eq!(route_s, "students");
+        assert_eq!(rec_s["name"], json!("Bia"));
+
+        // Edição via hv2_update nunca altera horizon_id
+        let updated = hv2_update(
+            &conn,
+            "researchers",
+            10,
+            &rec(json!({"name": "Ada Lovelace", "horizon_id": "person:hacked"})),
+        )
+        .unwrap();
+        assert_eq!(updated["name"], json!("Ada Lovelace"));
+        assert_eq!(updated["horizon_id"], json!("person:lattes:10"));
+
+        // Criação manual pode deixar horizon_id nulo
+        let manual = hv2_create(&conn, "campuses", &rec(json!({"name": "Novo Campus"}))).unwrap();
+        assert_eq!(manual["horizon_id"], json!(null));
+    }
+
+    /// SEP-044 T016: busca por `horizon_id` exato e parcial (incluindo `:`, `/` e `-`),
+    /// tanto em entidades com `search_column` quanto sem `search_column` (`proficiencies`),
+    /// preservando busca por nome e `id` numérico.
+    #[test]
+    fn hv2_search_matches_horizon_id_exact_and_partial() {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (10, 'Ada Lovelace', 'person:lattes:0059221043399777')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (11, 'Alan Turing', 'person:lattes:9999888877776666')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_proficiencies (id, researcher_id, horizon_id) VALUES (5, '10', 'person:lattes:0059221043399777/prof:h:abc-123')",
+            [],
+        )
+        .unwrap();
+
+        // Busca exata por horizon_id
+        let p1 = hv2_list(&conn, "researchers", None, None, Some("person:lattes:0059221043399777"), None, None).unwrap();
+        assert_eq!(p1.total, 1);
+        assert_eq!(p1.items[0]["id"], json!(10));
+
+        // Busca parcial (case-insensitive) por trecho do horizon_id
+        let p2 = hv2_list(&conn, "researchers", None, None, Some("LATTES:9999"), None, None).unwrap();
+        assert_eq!(p2.total, 1);
+        assert_eq!(p2.items[0]["id"], json!(11));
+
+        // Busca em entidade sem search_column (proficiencies) por horizon_id com `/` e `-`
+        let p3 = hv2_list(&conn, "proficiencies", None, None, Some("prof:h:abc-123"), None, None).unwrap();
+        assert_eq!(p3.total, 1);
+        assert_eq!(p3.items[0]["id"], json!(5));
+
+        // Busca numérica ainda encontra por id exato
+        let p4 = hv2_list(&conn, "researchers", None, None, Some("10"), None, None).unwrap();
+        assert_eq!(p4.total, 1);
+        assert_eq!(p4.items[0]["id"], json!(10));
+
+        // Busca por nome continua funcionando
+        let p5 = hv2_list(&conn, "researchers", None, None, Some("Turing"), None, None).unwrap();
+        assert_eq!(p5.total, 1);
+        assert_eq!(p5.items[0]["id"], json!(11));
     }
 }

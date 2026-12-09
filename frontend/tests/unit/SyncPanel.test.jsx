@@ -693,6 +693,44 @@ describe('SyncPanel (Egressos - US4)', () => {
     expect(await screen.findByText(/enviado com sucesso/i)).toBeDefined();
     window.removeEventListener('egressos:imported', importedListener);
   });
+
+  it('SEP-044: displays horizon_id_report warning and missing sample after horizon_v2 GitHub download', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/exports/exports_canonical.zip',
+        last_source_url: 'https://github.com/ifesserra-lab/horizon_etl/blob/main/data/exports/exports_canonical.zip',
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_rows: 105,
+        tables: [{ table: 'campuses', rows: 105 }],
+        snapshot: null,
+        horizon_id_report: {
+          catalog_present: false,
+          total_missing: 105,
+          by_table: [{ table: 'campuses', entity_type: 'campus', missing: 105 }],
+          sample: [{ table: 'campuses', entity_type: 'campus', id: 7, label: 'Campus Serra' }],
+          omitted: 104,
+        },
+      });
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    expect(await screen.findByText(/105 registros em 1 tabelas importados/i)).toBeDefined();
+    const banner = await screen.findByTestId('horizon-id-report');
+    expect(banner.textContent).toMatch(/horizon_ids_canonical\.json não encontrado/i);
+    expect(banner.textContent).toMatch(/Campus Serra/i);
+    expect(banner.textContent).toMatch(/\+ 104 registros adicionais omitidos/i);
+  });
 });
 
 

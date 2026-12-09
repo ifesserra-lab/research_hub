@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch, onSyncProgress } from '../services/api.js';
 import TokenDialog from './TokenDialog.jsx';
+import HorizonIdReportBanner from './HorizonIdReportBanner.jsx';
 
 export function buildSuggestedBranchName(project) {
   const d = new Date();
@@ -252,10 +253,13 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
       });
 
       let summaryText = '';
-      if (project === 'horizon') {
+      if (project === 'horizon' || project === 'horizon_v2') {
         const rows = summary.total_rows ?? 0;
         const tables = summary.tables?.length ?? 0;
         summaryText = `${rows.toLocaleString('pt-BR')} registros em ${tables} tabelas importados com sucesso.`;
+        if (project === 'horizon_v2') {
+          window.dispatchEvent(new CustomEvent('horizon:imported', { detail: summary }));
+        }
       } else if (project === 'egressos') {
         const filesCount = summary.total_files ?? 21;
         const rowsCount = summary.total_rows ?? 0;
@@ -273,6 +277,7 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         type: 'success',
         text: summaryText,
         snapshot: summary.snapshot,
+        horizonIdReport: summary.horizon_id_report ?? null,
       });
     } catch (err) {
       setMessage({
@@ -464,6 +469,9 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                 <p className="mt-1 text-xs opacity-80">
                   Snapshot de segurança salvo em: {message.snapshot}
                 </p>
+              )}
+              {message.horizonIdReport && (
+                <HorizonIdReportBanner report={message.horizonIdReport} />
               )}
               {message.link && (
                 <a

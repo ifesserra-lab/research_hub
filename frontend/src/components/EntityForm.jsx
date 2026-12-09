@@ -55,9 +55,23 @@ export default function EntityForm({
   onSubmit,
   onCancel,
   basePath = '/dashboard',
+  showHorizonId = false,
 }) {
   const [data, setData] = useState(initialData);
+  const [copiedHid, setCopiedHid] = useState(false);
   const isEditing = initialData.id !== undefined && initialData.id !== null;
+  const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
+
+  const handleCopyHorizonId = async () => {
+    if (!horizonId) return;
+    try {
+      await navigator.clipboard?.writeText(horizonId);
+      setCopiedHid(true);
+      setTimeout(() => setCopiedHid(false), 1800);
+    } catch {
+      // ignore clipboard errors in restricted environments
+    }
+  };
 
   const handleChange = (name, value, type) => {
     let parsedValue = value;
@@ -80,6 +94,32 @@ export default function EntityForm({
       <h3 className="mb-4 text-lg font-semibold text-slate-900">
         {initialData.id ? 'Editar' : 'Criar'}
       </h3>
+      {showHorizonId && isEditing && (
+        <div
+          data-testid="horizon-id-banner"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-sm"
+        >
+          <div className="min-w-0">
+            <span className="text-xs font-semibold uppercase tracking-wide text-indigo-700 mr-2">
+              Horizon ID
+            </span>
+            {horizonId ? (
+              <code className="font-mono text-xs text-slate-800 break-all">{horizonId}</code>
+            ) : (
+              <span className="text-xs italic text-slate-500">Sem horizon_id associado</span>
+            )}
+          </div>
+          {horizonId && (
+            <button
+              type="button"
+              onClick={handleCopyHorizonId}
+              className="shrink-0 rounded border border-indigo-300 bg-white px-2.5 py-1 text-xs font-medium text-indigo-700 hover:bg-indigo-100 transition-colors"
+            >
+              {copiedHid ? 'Copiado!' : 'Copiar'}
+            </button>
+          )}
+        </div>
+      )}
       <div className="space-y-4">
         {fields.map((f) => {
           if (f.type === 'json_readonly') {

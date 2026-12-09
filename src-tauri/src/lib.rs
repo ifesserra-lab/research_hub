@@ -110,6 +110,7 @@ pub fn run() {
             commands::delete_entity,
             commands::hv2_list_entities,
             commands::hv2_get_entity,
+            commands::hv2_get_by_horizon_id,
             commands::hv2_create_entity,
             commands::hv2_update_entity,
             commands::hv2_delete_entity,

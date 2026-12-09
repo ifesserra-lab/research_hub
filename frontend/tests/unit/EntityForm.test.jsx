@@ -93,6 +93,71 @@ describe('EntityForm (Horizon v2 & Legacy compatibility)', () => {
     expect(screen.queryByRole('link', { name: /ID: 2 - Pesquisa Aplicada/i })).toBeNull();
     expect(screen.getByText(/Pesquisa Aplicada/)).toBeTruthy();
   });
+
+  it('SEP-044: displays read-only horizon_id banner with copy button when showHorizonId is enabled in edit mode', () => {
+    const fields = [{ name: 'name', label: 'Nome', type: 'text' }];
+
+    render(
+      <EntityForm
+        initialData={{
+          id: 10,
+          name: 'Prof. Ada',
+          horizon_id: 'person:lattes:0059221043399777',
+        }}
+        fields={fields}
+        basePath="/horizon"
+        showHorizonId={true}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/Horizon ID/i)).toBeTruthy();
+    expect(screen.getByText('person:lattes:0059221043399777')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Copiar/i })).toBeTruthy();
+  });
+
+  it('SEP-044: shows clear fallback when showHorizonId is enabled and horizon_id is missing, and hides banner when disabled or creating', () => {
+    const fields = [{ name: 'name', label: 'Nome', type: 'text' }];
+
+    const { rerender } = render(
+      <EntityForm
+        initialData={{ id: 10, name: 'Sem ID', horizon_id: null }}
+        fields={fields}
+        basePath="/horizon"
+        showHorizonId={true}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.getByText(/Sem horizon_id associado/i)).toBeTruthy();
+
+    // Horizon legado (showHorizonId=false) não exibe o bloco
+    rerender(
+      <EntityForm
+        initialData={{ id: 10, name: 'Legado', horizon_id: 'campus:serra' }}
+        fields={fields}
+        basePath="/dashboard"
+        showHorizonId={false}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/Horizon ID/i)).toBeNull();
+
+    // Modo criação (sem id) não exibe o bloco
+    rerender(
+      <EntityForm
+        initialData={{}}
+        fields={fields}
+        basePath="/horizon"
+        showHorizonId={true}
+        onSubmit={vi.fn()}
+        onCancel={vi.fn()}
+      />,
+    );
+    expect(screen.queryByText(/Horizon ID/i)).toBeNull();
+  });
 });
 
 describe('EntityPage (apiPrefix and basePath support)', () => {

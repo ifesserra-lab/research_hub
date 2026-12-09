@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { apiFetch, onHorizonV2ImportProgress } from '../services/api.js';
+import HorizonIdReportBanner from './HorizonIdReportBanner.jsx';
 
 // SEP-018 / SEP-039. The file dialog is opened in Rust, so this component never touches
 // the filesystem and the app declares no filesystem permission.
@@ -57,6 +58,7 @@ export default function DataControlCenter({ apiPrefix = '' }) {
         type: 'success',
         text: `${summary.total_rows.toLocaleString('pt-BR')} registros em ${summary.tables.length} tabelas.`,
         snapshot: summary.snapshot,
+        horizonIdReport: summary.horizon_id_report ?? null,
       });
       window.dispatchEvent(new CustomEvent('horizon:imported', { detail: summary }));
     } catch (err) {
@@ -122,6 +124,9 @@ export default function DataControlCenter({ apiPrefix = '' }) {
               <div className="mt-1 text-xs text-slate-500 break-all">
                 Arquivo: {message.snapshot}
               </div>
+            )}
+            {message.horizonIdReport && (
+              <HorizonIdReportBanner report={message.horizonIdReport} />
             )}
           </div>
         )}

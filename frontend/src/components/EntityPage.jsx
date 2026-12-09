@@ -191,6 +191,7 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
           initialData={editingItem} 
           fields={fields} 
           basePath={basePath}
+          showHorizonId={apiPrefix === '/horizon-v2'}
           onSubmit={handleSave} 
           onCancel={() => setEditingItem(null)} 
         />

@@ -114,6 +114,17 @@ pub fn hv2_get_entity(
 }
 
 #[tauri::command(async)]
+pub fn hv2_get_by_horizon_id(
+    state: State<'_, AppState>,
+    entity: String,
+    horizon_id: String,
+) -> Result<Record, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crud::hv2_get_by_horizon_id(&conn, &entity, &horizon_id)
+}
+
+#[tauri::command(async)]
 pub fn hv2_create_entity(
     state: State<'_, AppState>,
     entity: String,
