@@ -75,12 +75,22 @@ export default function CurationOperationsPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-slate-900">Operações de Curadoria</h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Histórico auditável de correções registradas na aba Horizon por <code className="font-mono">horizon_id</code>.
-          Operações com status <code className="font-mono">pending</code> ainda podem ser desfeitas localmente.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">Operações de Curadoria</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Histórico auditável de correções registradas na aba Horizon por <code className="font-mono">horizon_id</code>.
+            Operações com status <code className="font-mono">pending</code> ainda podem ser desfeitas localmente.
+          </p>
+        </div>
+        {counts.pending > 0 && (
+          <a
+            href="/horizon"
+            className="inline-flex items-center px-3.5 py-2 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm transition-colors"
+          >
+            Enviar correções ao GitHub ({counts.pending})
+          </a>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-2">

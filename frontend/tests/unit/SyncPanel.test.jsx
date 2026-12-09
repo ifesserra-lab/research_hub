@@ -731,6 +731,42 @@ describe('SyncPanel (Egressos - US4)', () => {
     expect(banner.textContent).toMatch(/Campus Serra/i);
     expect(banner.textContent).toMatch(/\+ 104 registros adicionais omitidos/i);
   });
+
+  it('SEP-047: uses data/curation/horizon_curations.json placeholder and shows sent_operations on horizon_v2 upload', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: null,
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        commit_sha: 'abc123456789',
+        html_url: 'https://github.com/ifesserra-lab/horizon_etl/commit/abc123456789',
+        replaced: false,
+        branch: 'update/horizon_v2-20261209-153000',
+        created_branch: true,
+        sent_operations: 3,
+      })
+      .mockResolvedValueOnce([{ name: 'main', commit_sha: '000' }]);
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    const pathInput = screen.getByRole('textbox', { name: /caminho do arquivo/i });
+    expect(pathInput.getAttribute('placeholder')).toBe('data/curation/horizon_curations.json');
+
+    fireEvent.click(screen.getByRole('button', { name: /enviar para o github/i }));
+
+    expect(
+      await screen.findByText(/3 operações de curadoria enviadas/i)
+    ).toBeDefined();
+  });
 });
 
 

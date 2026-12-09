@@ -18,6 +18,6 @@ See `.specify/memory/constitution.md` for the binding rules and
 `docs/estudo-migracao-rust-tauri.md` for the reasoning behind the architecture.
 
 <!-- SPECKIT START -->
-Active Plan: `specs/046-curation-merge-operation/plan.md`
+Active Plan: `specs/047-curation-github-upload/plan.md`
 <!-- SPECKIT END -->
 

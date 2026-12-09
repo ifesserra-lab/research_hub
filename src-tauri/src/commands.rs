@@ -961,19 +961,10 @@ pub async fn github_upload(
         )
         .await
     } else if project == "horizon_v2" {
-        let bytes = {
-            let conn = state.etl_connection()?;
-            let original =
-                std::fs::read(data_dir.join(crate::import::HORIZON_V2_ORIGINAL_ARCHIVE)).ok();
-            let (b, _tables, _preserved) =
-                crate::export::build_horizon_v2_archive(&conn, original.as_deref(), |_| {})?;
-            b
-        };
-
-        crate::sync_github::upload_horizon_export_with_options(
-            bytes,
+        let mut conn = state.etl_connection()?;
+        crate::sync_github::upload_horizon_v2_curation_with_options(
+            &mut conn,
             &data_dir,
-            &project,
             confirm_overwrite.unwrap_or(false),
             &branch_options,
             &client,

@@ -392,11 +392,18 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         setNewBranchName(buildSuggestedBranchName(project));
       }
 
+      const opsSuffix =
+        typeof res?.sent_operations === 'number'
+          ? ` (${res.sent_operations} ${
+              res.sent_operations === 1 ? 'operação de curadoria enviada' : 'operações de curadoria enviadas'
+            })`
+          : '';
+
       setMessage({
         type: 'success',
         text: res?.created_branch
-          ? `Enviado com sucesso! Nova branch criada: ${publishedBranch}`
-          : `Enviado com sucesso na branch ${publishedBranch}!`,
+          ? `Enviado com sucesso! Nova branch criada: ${publishedBranch}${opsSuffix}`
+          : `Enviado com sucesso na branch ${publishedBranch}!${opsSuffix}`,
         canRefreshBranches: true,
         link: {
           url: res.html_url,
@@ -557,7 +564,7 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
             type="url"
             aria-label="URL do arquivo"
             placeholder={
-              project === 'horizon'
+              project === 'horizon' || project === 'horizon_v2'
                 ? 'https://raw.githubusercontent.com/owner/repo/main/exports/exports_canonical.zip'
                 : project === 'egressos'
                 ? 'https://github.com/owner/repo/tree/main/dados'
@@ -592,6 +599,8 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
               ? 'Configure o repositório e a pasta de destino para publicar os 21 arquivos JSON do Egressos em um único commit.'
               : project === 'src'
               ? 'Configure o repositório e o caminho do arquivo .json para publicar o JSON consolidado do SRC.'
+              : project === 'horizon_v2'
+              ? 'Envia apenas o arquivo de curadoria data/curation/horizon_curations.json em uma nova branch para revisão via Pull Request no horizon_etl.'
               : 'Configure o repositório de destino para exportar a base do Horizon.'}
           </p>
 
@@ -700,6 +709,8 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                       ? 'dados'
                       : project === 'src'
                       ? 'dados/src_consolidado.json'
+                      : project === 'horizon_v2'
+                      ? 'data/curation/horizon_curations.json'
                       : 'exports/exports_canonical.zip'
                   }
                   value={destPath}

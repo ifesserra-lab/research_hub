@@ -40,6 +40,8 @@ pub struct UploadResult {
     pub replaced: bool,
     pub branch: String,
     pub created_branch: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sent_operations: Option<usize>,
 }
 
 /// Resultado da checagem prévia do destino (US2-2 / T014).
@@ -571,6 +573,7 @@ impl GitHubClient {
                     replaced: false,
                     branch: publish_branch.to_string(),
                     created_branch: true,
+                    sent_operations: None,
                 });
             }
 
@@ -609,6 +612,7 @@ impl GitHubClient {
                 replaced: false,
                 branch: publish_branch.to_string(),
                 created_branch: false,
+                sent_operations: None,
             });
         }
     }
@@ -794,6 +798,7 @@ impl GitHubClient {
                     replaced: false,
                     branch: publish_branch.to_string(),
                     created_branch: true,
+                    sent_operations: None,
                 });
             }
 
@@ -834,6 +839,7 @@ impl GitHubClient {
                 replaced: false,
                 branch: publish_branch.to_string(),
                 created_branch: false,
+                sent_operations: None,
             });
         }
     }
@@ -914,6 +920,53 @@ impl GitHubClient {
         }
 
         Ok(info)
+    }
+
+    /// Baixa o conteúdo bruto de um arquivo em uma branch via Contents API (`SEP-047`).
+    /// Retorna `Ok(None)` quando o arquivo não existe (404).
+    pub async fn fetch_file_bytes(
+        &self,
+        owner: &str,
+        repo: &str,
+        branch: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, AppError> {
+        let url = format!(
+            "{}/repos/{}/{}/contents/{}?ref={}",
+            self.base_url, owner, repo, path, branch
+        );
+        let resp = self
+            .auth(self.http.get(&url))
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .send()
+            .await
+            .map_err(network_error)?;
+        match resp.status().as_u16() {
+            200 => {
+                let v: serde_json::Value = resp
+                    .json()
+                    .await
+                    .map_err(|e| AppError::Network(format!("resposta ilegível do GitHub: {e}")))?;
+                let content_b64 = v
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or_default();
+                let cleaned: String = content_b64
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .collect();
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(cleaned)
+                    .map_err(|e| {
+                        AppError::Network(format!(
+                            "conteúdo base64 inválido retornado pelo GitHub para '{path}': {e}"
+                        ))
+                    })?;
+                Ok(Some(bytes))
+            }
+            404 => Ok(None),
+            _ => Err(self.api_error(resp).await),
+        }
     }
 
     // ---------------------------------------------------------------- token
@@ -1258,6 +1311,8 @@ pub async fn upload_horizon_export_with_options(
 
     let message = if project == "src" {
         "Export consolidado SRC ResearchHub"
+    } else if project == "horizon_v2" {
+        "Atualização de curadoria Horizon (horizon_curations.json)"
     } else {
         "Export canônico ResearchHub"
     };
@@ -1328,6 +1383,82 @@ pub async fn upload_horizon_export_with_options(
         )
         .await?;
     res.replaced = dest_info.file_exists;
+    Ok(res)
+}
+
+/// Envio exclusivo de `data/curation/horizon_curations.json` do Horizon v2 para o
+/// `horizon_etl` (SEP-047 / Issue #7):
+/// 1. Exige ao menos uma operação `pending`.
+/// 2. Valida todas as operações locais contra a allowlist da spec 046 e barreira LGPD
+///    ANTES de qualquer chamada HTTP.
+/// 3. Lê o `horizon_curations.json` existente na branch base remota (se houver) e faz
+///    a união por `op_id` ordenada por `(created_at, op_id)`.
+/// 4. Publica em nova branch (ou branch selecionada) e promove `pending → sent` SOMENTE
+///    após a confirmação do commit remoto.
+pub async fn upload_horizon_v2_curation_with_options(
+    conn: &mut rusqlite::Connection,
+    data_dir: &Path,
+    confirm_overwrite: bool,
+    branch_options: &crate::sync_domain::UploadBranchOptions,
+    client: &GitHubClient,
+    on_progress: OnProgress<'_>,
+) -> Result<UploadResult, AppError> {
+    crate::sync_domain::check_upload_allowed("horizon_v2")?;
+
+    let local_ops = crate::curation_domain::load_all_operations_chronological(conn)?;
+    let pending_ids: Vec<String> = local_ops
+        .iter()
+        .filter(|op| op.status == "pending")
+        .map(|op| op.op_id.clone())
+        .collect();
+    if pending_ids.is_empty() {
+        return Err(AppError::Validation(
+            "Não há operações de curadoria pendentes para enviar ao GitHub.".into(),
+        ));
+    }
+
+    // Validação pré-envio (spec 046 + LGPD) ANTES de qualquer chamada de rede.
+    for op in &local_ops {
+        crate::curation_domain::validate_operation_for_etl(op)?;
+    }
+
+    let file = crate::sync_domain::load_config(data_dir)?;
+    let cfg = crate::sync_domain::effective_project_config("horizon_v2", &file);
+    if cfg.repo.is_empty() || cfg.branch.is_empty() || cfg.path.is_empty() {
+        return Err(AppError::SyncConfig(
+            "Destino não configurado para este projeto.".into(),
+        ));
+    }
+    crate::sync_domain::validate_path("horizon_v2", &cfg.path)?;
+    let (owner, repo) = cfg
+        .repo
+        .split_once('/')
+        .ok_or_else(|| {
+            AppError::SyncConfig("Repositório deve estar no formato 'owner/name'.".into())
+        })?;
+    let plan = branch_options.resolve("horizon_v2", &cfg.branch)?;
+
+    // União com arquivo remoto existente na branch base (Clarificação Q1).
+    let remote_bytes = client
+        .fetch_file_bytes(owner, repo, &plan.base_branch, &cfg.path)
+        .await?;
+    let payload_bytes =
+        crate::curation_domain::build_curations_json(&local_ops, remote_bytes.as_deref())?;
+
+    let mut res = upload_horizon_export_with_options(
+        payload_bytes,
+        data_dir,
+        "horizon_v2",
+        confirm_overwrite,
+        branch_options,
+        client,
+        on_progress,
+    )
+    .await?;
+
+    // Somente após confirmação do commit remoto: pending -> sent.
+    let promoted = crate::curation_domain::mark_operations_sent(conn, &pending_ids)?;
+    res.sent_operations = Some(promoted);
     Ok(res)
 }
 

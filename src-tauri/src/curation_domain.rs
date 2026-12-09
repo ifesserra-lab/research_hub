@@ -41,6 +41,15 @@ pub struct CurationOperation {
 /// Entity types accepted by `horizon_etl` (spec 046) for `merge` operations (SEP-046).
 pub const MERGEABLE_ENTITY_TYPES: &[&str] = &["person", "organization", "research_group"];
 
+/// Canonical initiative statuses accepted by `horizon_etl` (spec 046 / SEP-047).
+pub const ALLOWED_INITIATIVE_STATUSES: &[&str] = &[
+    "Active",
+    "Concluded",
+    "In Progress",
+    "Cancelled",
+    "Unknown",
+];
+
 #[derive(serde::Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CurationStatusCounts {
     pub total: usize,
@@ -777,6 +786,546 @@ pub fn list_relational_options(
     Ok(options)
 }
 
+/// Sanitize local username so personal e-mail addresses are never published in
+/// `horizon_curations.json` (SEP-047 / LGPD).
+pub fn sanitize_public_author(author: &str) -> String {
+    let trimmed = author.trim();
+    if trimmed.is_empty() {
+        return "local".to_string();
+    }
+    let handle = match trimmed.split_once('@') {
+        Some((local, _)) => local.trim(),
+        None => trimmed,
+    };
+    if handle.is_empty() {
+        "local".to_string()
+    } else {
+        handle.to_string()
+    }
+}
+
+fn is_ascii_digit_at(bytes: &[u8], idx: usize) -> bool {
+    bytes.get(idx).is_some_and(|b| b.is_ascii_digit())
+}
+
+fn has_email_token(text: &str) -> bool {
+    for raw_tok in text.split_whitespace() {
+        let tok = raw_tok.trim_matches(|c: char| {
+            matches!(
+                c,
+                '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | ',' | ';' | ':' | '!' | '?' | '\'' | '"' | '.'
+            )
+        });
+        let Some((local, domain)) = tok.split_once('@') else {
+            continue;
+        };
+        if domain.contains('@') || local.is_empty() || domain.is_empty() {
+            continue;
+        }
+        if !local.chars().any(|c| c.is_ascii_alphanumeric()) {
+            continue;
+        }
+        if let Some((host, tld)) = domain.rsplit_once('.') {
+            if !host.is_empty()
+                && !host.starts_with('.')
+                && !host.ends_with('.')
+                && tld.len() >= 2
+                && tld.chars().all(|c| c.is_ascii_alphabetic())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_cpf_pattern(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+
+    // 1) Formatted CPF: NNN.NNN.NNN-NN (14 bytes), bounded by non-digits.
+    if n >= 14 {
+        for i in 0..=(n - 14) {
+            if i > 0 && is_ascii_digit_at(bytes, i - 1) {
+                continue;
+            }
+            if i + 14 < n && is_ascii_digit_at(bytes, i + 14) {
+                continue;
+            }
+            let s = &bytes[i..i + 14];
+            if s[0].is_ascii_digit()
+                && s[1].is_ascii_digit()
+                && s[2].is_ascii_digit()
+                && s[3] == b'.'
+                && s[4].is_ascii_digit()
+                && s[5].is_ascii_digit()
+                && s[6].is_ascii_digit()
+                && s[7] == b'.'
+                && s[8].is_ascii_digit()
+                && s[9].is_ascii_digit()
+                && s[10].is_ascii_digit()
+                && s[11] == b'-'
+                && s[12].is_ascii_digit()
+                && s[13].is_ascii_digit()
+            {
+                return true;
+            }
+        }
+    }
+
+    // 2) Isolated 11-digit numeric sequence (ignores 4-digit years and 16-digit Lattes IDs).
+    let mut i = 0;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < n && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i - start == 11 {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn has_phone_pattern(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+
+    // 1) International Brazil prefix: +55 followed by 10 or 11 digits (ignoring spaces/hyphens/parens)
+    let mut i = 0;
+    while i + 2 < n {
+        if &bytes[i..i + 3] == b"+55" {
+            let mut j = i + 3;
+            let mut digits = 0usize;
+            while j < n {
+                let b = bytes[j];
+                if b.is_ascii_digit() {
+                    digits += 1;
+                    j += 1;
+                } else if matches!(b, b' ' | b'-' | b'(' | b')') {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if matches!(digits, 10 | 11) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+
+    // 2) Area code in parens: (DD) followed by 8 or 9 digits (allowing space/hyphen)
+    i = 0;
+    while i + 3 < n {
+        if bytes[i] == b'('
+            && bytes[i + 1].is_ascii_digit()
+            && bytes[i + 2].is_ascii_digit()
+            && bytes[i + 3] == b')'
+        {
+            let mut j = i + 4;
+            let mut digits = 0usize;
+            while j < n {
+                let b = bytes[j];
+                if b.is_ascii_digit() {
+                    digits += 1;
+                    j += 1;
+                } else if matches!(b, b' ' | b'-') {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            if matches!(digits, 8 | 9) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+
+    // 3) Hyphenated Brazilian phone: 9NNNN-NNNN (mobile) or DD NNNN-NNNN / DD 9NNNN-NNNN
+    for idx in 0..n {
+        if bytes[idx] != b'-' {
+            continue;
+        }
+        // Count digits right after '-'
+        let mut r = idx + 1;
+        while r < n && bytes[r].is_ascii_digit() {
+            r += 1;
+        }
+        let right_digits = r - (idx + 1);
+        if right_digits != 4 {
+            continue;
+        }
+        // Count digits immediately before '-'
+        let mut l = idx;
+        while l > 0 && bytes[l - 1].is_ascii_digit() {
+            l -= 1;
+        }
+        let left_digits = idx - l;
+        if left_digits == 5 && bytes[l] == b'9' {
+            // 9NNNN-NNNN
+            return true;
+        }
+        if matches!(left_digits, 4 | 5) && l >= 3 && bytes[l - 1] == b' ' {
+            // Check preceding 2-digit DDD bounded by non-digit
+            let ddd_end = l - 1;
+            if ddd_end >= 2
+                && bytes[ddd_end - 1].is_ascii_digit()
+                && bytes[ddd_end - 2].is_ascii_digit()
+                && (ddd_end == 2 || !bytes[ddd_end - 3].is_ascii_digit())
+            {
+                return true;
+            }
+        }
+    }
+
+    false
+}
+
+/// Inspect free-text curation fields for personal data (LGPD barrier — SEP-047).
+/// Returns the detected PII kind (`"e-mail"`, `"CPF"`, or `"telefone"`) if present.
+pub fn detect_pii_in_text(text: &str) -> Option<&'static str> {
+    if text.trim().is_empty() {
+        return None;
+    }
+    if has_email_token(text) {
+        return Some("e-mail");
+    }
+    if has_cpf_pattern(text) {
+        return Some("CPF");
+    }
+    if has_phone_pattern(text) {
+        return Some("telefone");
+    }
+    None
+}
+
+/// Validate a curation operation against `horizon_etl` spec 046 allowlist and LGPD rules
+/// before publishing `data/curation/horizon_curations.json` (SEP-047 / Issue #7).
+pub fn validate_operation_for_etl(op: &CurationOperation) -> Result<(), AppError> {
+    if op.op_id.trim().is_empty() {
+        return Err(AppError::Validation(
+            "Operação de curadoria sem op_id válido.".into(),
+        ));
+    }
+    if op.reason.trim().is_empty() {
+        return Err(AppError::Validation(format!(
+            "Operação '{}' não possui motivo (reason) preenchido.",
+            op.op_id
+        )));
+    }
+    if op.horizon_id.trim().is_empty() {
+        return Err(AppError::Validation(format!(
+            "Operação '{}' não possui horizon_id associado.",
+            op.op_id
+        )));
+    }
+
+    // LGPD barrier across free-text fields
+    if let Some(kind) = detect_pii_in_text(&op.reason) {
+        return Err(AppError::Validation(format!(
+            "Operação '{}' bloqueada pela barreira LGPD: possível {} detectado no motivo (reason).",
+            op.op_id, kind
+        )));
+    }
+    if let Some(nv) = op.new_value.as_deref() {
+        if let Some(kind) = detect_pii_in_text(nv) {
+            return Err(AppError::Validation(format!(
+                "Operação '{}' bloqueada pela barreira LGPD: possível {} detectado em new_value.",
+                op.op_id, kind
+            )));
+        }
+    }
+    if let Some(ov) = op.old_value.as_deref() {
+        if let Some(kind) = detect_pii_in_text(ov) {
+            return Err(AppError::Validation(format!(
+                "Operação '{}' bloqueada pela barreira LGPD: possível {} detectado em old_value.",
+                op.op_id, kind
+            )));
+        }
+    }
+
+    match op.op.as_str() {
+        "set_field" => {
+            let field = op
+                .field
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::Validation(format!(
+                        "Operação '{}' do tipo set_field não possui campo (field).",
+                        op.op_id
+                    ))
+                })?;
+            let new_value = op
+                .new_value
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    AppError::Validation(format!(
+                        "Operação '{}' ({}.{}) não possui new_value preenchido.",
+                        op.op_id, op.entity_type, field
+                    ))
+                })?;
+
+            match (op.entity_type.as_str(), field) {
+                ("person" | "research_group" | "initiative", "campus") => {
+                    if !new_value.starts_with("campus:") || new_value.len() <= "campus:".len() {
+                        return Err(AppError::Validation(format!(
+                            "Operação '{}' ({}.campus) exige um horizon_id de campus no formato 'campus:<slug>' (recebido: '{}').",
+                            op.op_id, op.entity_type, new_value
+                        )));
+                    }
+                }
+                ("person" | "organization", "name") => {}
+                ("initiative", "status") => {
+                    if !ALLOWED_INITIATIVE_STATUSES.contains(&new_value) {
+                        return Err(AppError::Validation(format!(
+                            "Operação '{}' (initiative.status) possui valor '{}' não aceito pelo horizon_etl (permitidos: {}).",
+                            op.op_id,
+                            new_value,
+                            ALLOWED_INITIATIVE_STATUSES.join(", ")
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(AppError::Validation(format!(
+                        "Operação '{}' ({}.{}) não pertence à lista de campos aceitos pelo horizon_etl (spec 046).",
+                        op.op_id, op.entity_type, field
+                    )));
+                }
+            }
+            Ok(())
+        }
+        "merge" => {
+            if !MERGEABLE_ENTITY_TYPES.contains(&op.entity_type.as_str()) {
+                return Err(AppError::Validation(format!(
+                    "Operação merge '{}' em '{}' não é aceita pelo horizon_etl (permitidos: person, organization, research_group).",
+                    op.op_id, op.entity_type
+                )));
+            }
+            let keep_hid = op
+                .keep_horizon_id
+                .as_deref()
+                .unwrap_or(op.horizon_id.as_str())
+                .trim();
+            if keep_hid.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "Operação merge '{}' sem keep_horizon_id válido.",
+                    op.op_id
+                )));
+            }
+            let merged = op.merged_horizon_ids.as_deref().unwrap_or(&[]);
+            if merged.is_empty() {
+                return Err(AppError::Validation(format!(
+                    "Operação merge '{}' não possui merged_horizon_ids.",
+                    op.op_id
+                )));
+            }
+            let mut seen = std::collections::HashSet::new();
+            for hid in merged {
+                let h = hid.trim();
+                if h.is_empty() || h == keep_hid || !seen.insert(h) {
+                    return Err(AppError::Validation(format!(
+                        "Operação merge '{}' possui merged_horizon_ids inválidos ou duplicados.",
+                        op.op_id
+                    )));
+                }
+            }
+            Ok(())
+        }
+        other => Err(AppError::Validation(format!(
+            "Operação '{}' possui tipo '{other}' não suportado pelo horizon_etl.",
+            op.op_id
+        ))),
+    }
+}
+
+/// Load all curation operations in deterministic chronological order (`created_at ASC, op_id ASC`).
+pub fn load_all_operations_chronological(
+    conn: &Connection,
+) -> Result<Vec<CurationOperation>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+                merged_horizon_ids_json, reason, author, created_at, status, \
+                report_outcome, report_reason, report_source_value \
+         FROM hv2_curation_operations \
+         ORDER BY created_at ASC, op_id ASC",
+    )?;
+    let items = stmt
+        .query_map([], |r| {
+            let op: String = r.get(1)?;
+            let horizon_id: String = r.get(3)?;
+            let merged_json: Option<String> = r.get(8)?;
+            let merged_horizon_ids = merged_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok());
+            let keep_horizon_id = if op == "merge" {
+                Some(horizon_id.clone())
+            } else {
+                None
+            };
+            Ok(CurationOperation {
+                op_id: r.get(0)?,
+                op,
+                entity_type: r.get(2)?,
+                horizon_id,
+                target_route: r.get(4)?,
+                field: r.get(5)?,
+                old_value: r.get(6)?,
+                new_value: r.get(7)?,
+                keep_horizon_id,
+                merged_horizon_ids,
+                reason: r.get(9)?,
+                author: r.get(10)?,
+                created_at: r.get(11)?,
+                status: r.get(12)?,
+                report_outcome: r.get(13)?,
+                report_reason: r.get(14)?,
+                report_source_value: r.get(15)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(items)
+}
+
+fn public_operation_json(op: &CurationOperation) -> Json {
+    let author = sanitize_public_author(&op.author);
+    if op.op == "merge" {
+        let keep_hid = op
+            .keep_horizon_id
+            .as_deref()
+            .unwrap_or(op.horizon_id.as_str());
+        let merged = op.merged_horizon_ids.clone().unwrap_or_default();
+        serde_json::json!({
+            "op_id": op.op_id,
+            "op": "merge",
+            "entity_type": op.entity_type,
+            "keep_horizon_id": keep_hid,
+            "merged_horizon_ids": merged,
+            "reason": op.reason,
+            "author": author,
+            "created_at": op.created_at,
+        })
+    } else {
+        serde_json::json!({
+            "op_id": op.op_id,
+            "op": "set_field",
+            "entity_type": op.entity_type,
+            "horizon_id": op.horizon_id,
+            "field": op.field,
+            "old_value": op.old_value,
+            "new_value": op.new_value,
+            "reason": op.reason,
+            "author": author,
+            "created_at": op.created_at,
+        })
+    }
+}
+
+/// Validate all local operations against spec 046 + LGPD, union with any existing
+/// remote `data/curation/horizon_curations.json` (deduplicated by `op_id`, local wins),
+/// sort deterministically by `(created_at ASC, op_id ASC)`, and serialize as
+/// `{"format_version": 1, "operations": [...]}` (SEP-047 / Issue #7).
+pub fn build_curations_json(
+    local_ops: &[CurationOperation],
+    remote_bytes: Option<&[u8]>,
+) -> Result<Vec<u8>, AppError> {
+    for op in local_ops {
+        validate_operation_for_etl(op)?;
+    }
+
+    let mut by_id: std::collections::BTreeMap<String, Json> = std::collections::BTreeMap::new();
+
+    if let Some(bytes) = remote_bytes {
+        let trimmed = std::str::from_utf8(bytes)
+            .map_err(|e| {
+                AppError::Validation(format!(
+                    "O arquivo remoto horizon_curations.json não é UTF-8 válido: {e}"
+                ))
+            })?
+            .trim();
+        if !trimmed.is_empty() {
+            let parsed: Json = serde_json::from_str(trimmed).map_err(|e| {
+                AppError::Validation(format!(
+                    "O arquivo remoto horizon_curations.json possui JSON inválido: {e}"
+                ))
+            })?;
+            let remote_ops = parsed
+                .get("operations")
+                .and_then(|v| v.as_array())
+                .ok_or_else(|| {
+                    AppError::Validation(
+                        "O arquivo remoto horizon_curations.json não contém o array 'operations'."
+                            .into(),
+                    )
+                })?;
+            for item in remote_ops {
+                if let Some(op_id) = item
+                    .get("op_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    by_id.insert(op_id.to_string(), item.clone());
+                }
+            }
+        }
+    }
+
+    for op in local_ops {
+        by_id.insert(op.op_id.clone(), public_operation_json(op));
+    }
+
+    let mut operations: Vec<Json> = by_id.into_values().collect();
+    operations.sort_by(|a, b| {
+        let a_ts = a.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+        let b_ts = b.get("created_at").and_then(|v| v.as_str()).unwrap_or("");
+        let a_id = a.get("op_id").and_then(|v| v.as_str()).unwrap_or("");
+        let b_id = b.get("op_id").and_then(|v| v.as_str()).unwrap_or("");
+        (a_ts, a_id).cmp(&(b_ts, b_id))
+    });
+
+    let payload = serde_json::json!({
+        "format_version": 1,
+        "operations": operations,
+    });
+    let mut out = serde_json::to_vec_pretty(&payload)
+        .map_err(|e| AppError::Internal(format!("falha ao serializar horizon_curations.json: {e}")))?;
+    out.push(b'\n');
+    Ok(out)
+}
+
+/// Promote the specified `pending` operations to `sent` after a confirmed GitHub commit.
+pub fn mark_operations_sent(
+    conn: &mut Connection,
+    op_ids: &[String],
+) -> Result<usize, AppError> {
+    if op_ids.is_empty() {
+        return Ok(0);
+    }
+    let now = now_utc_iso8601(conn)?;
+    let tx = conn.transaction()?;
+    let mut updated = 0usize;
+    for op_id in op_ids {
+        updated += tx.execute(
+            "UPDATE hv2_curation_operations \
+             SET status = 'sent', updated_at = ?1 \
+             WHERE op_id = ?2 AND status = 'pending'",
+            params![now, op_id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(updated)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1135,5 +1684,310 @@ mod tests {
         // Cancelar operação `merge` `pending` remove da fila
         undo_pending_operation(&mut conn, &op.op_id).unwrap();
         assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
+    }
+
+    fn make_set_field_op(
+        entity_type: &str,
+        horizon_id: &str,
+        field: &str,
+        old_value: Option<&str>,
+        new_value: &str,
+        reason: &str,
+    ) -> CurationOperation {
+        CurationOperation {
+            op_id: "11111111-2222-4333-8444-555555555555".into(),
+            op: "set_field".into(),
+            entity_type: entity_type.into(),
+            horizon_id: horizon_id.into(),
+            target_route: "researchers".into(),
+            field: Some(field.into()),
+            old_value: old_value.map(str::to_string),
+            new_value: Some(new_value.into()),
+            keep_horizon_id: None,
+            merged_horizon_ids: None,
+            reason: reason.into(),
+            author: "admin@admin.com".into(),
+            created_at: "2026-12-09T14:00:00Z".into(),
+            status: "pending".into(),
+            report_outcome: None,
+            report_reason: None,
+            report_source_value: None,
+        }
+    }
+
+    #[test]
+    fn spec_046_allowlist_accepts_valid_operations_and_rejects_disallowed_ones() {
+        // 6 pares set_field aceitos pela spec 046
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "campus",
+            Some("campus:serra"),
+            "campus:vitoria",
+            "Transferência de lotação em 2024"
+        ))
+        .is_ok());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "research_group",
+            "research_group:cnpq:1",
+            "campus",
+            None,
+            "campus:serra",
+            "Campus confirmado no DGP"
+        ))
+        .is_ok());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "initiative",
+            "initiative:sigpesq:10",
+            "campus",
+            None,
+            "campus:vitoria",
+            "Campus corrigido"
+        ))
+        .is_ok());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "name",
+            Some("Ada"),
+            "Ada Lovelace",
+            "Nome completo conforme Lattes"
+        ))
+        .is_ok());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "organization",
+            "organization:1",
+            "name",
+            Some("IFES"),
+            "Instituto Federal do Espírito Santo",
+            "Razão social oficial"
+        ))
+        .is_ok());
+        for st in ALLOWED_INITIATIVE_STATUSES {
+            assert!(validate_operation_for_etl(&make_set_field_op(
+                "initiative",
+                "initiative:sigpesq:10",
+                "status",
+                Some("Unknown"),
+                st,
+                "Status atualizado conforme relatório"
+            ))
+            .is_ok());
+        }
+
+        // Rejeições spec 046
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "birthday",
+            None,
+            "1990-01-01",
+            "Campo fora da allowlist"
+        ))
+        .is_err());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "campus",
+            None,
+            "Campus Vitória",
+            "Sem prefixo campus:"
+        ))
+        .is_err());
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "initiative",
+            "initiative:sigpesq:10",
+            "status",
+            None,
+            "Ativo",
+            "Status fora da lista canônica"
+        ))
+        .is_err());
+
+        // Merge aceito apenas em person, organization, research_group
+        for et in MERGEABLE_ENTITY_TYPES {
+            let op = CurationOperation {
+                op_id: "22222222-2222-4333-8444-555555555555".into(),
+                op: "merge".into(),
+                entity_type: (*et).into(),
+                horizon_id: format!("{et}:keep"),
+                target_route: "researchers".into(),
+                field: None,
+                old_value: None,
+                new_value: None,
+                keep_horizon_id: Some(format!("{et}:keep")),
+                merged_horizon_ids: Some(vec![format!("{et}:dup1")]),
+                reason: "Registros duplicados".into(),
+                author: "curador".into(),
+                created_at: "2026-12-09T14:00:00Z".into(),
+                status: "pending".into(),
+                report_outcome: None,
+                report_reason: None,
+                report_source_value: None,
+            };
+            assert!(validate_operation_for_etl(&op).is_ok());
+        }
+
+        let bad_merge = CurationOperation {
+            op_id: "33333333-2222-4333-8444-555555555555".into(),
+            op: "merge".into(),
+            entity_type: "campus".into(),
+            horizon_id: "campus:a".into(),
+            target_route: "campuses".into(),
+            field: None,
+            old_value: None,
+            new_value: None,
+            keep_horizon_id: Some("campus:a".into()),
+            merged_horizon_ids: Some(vec!["campus:b".into()]),
+            reason: "Duplicado".into(),
+            author: "curador".into(),
+            created_at: "2026-12-09T14:00:00Z".into(),
+            status: "pending".into(),
+            report_outcome: None,
+            report_reason: None,
+            report_source_value: None,
+        };
+        assert!(validate_operation_for_etl(&bad_merge).is_err());
+    }
+
+    #[test]
+    fn lgpd_barrier_blocks_cpf_phone_email_without_false_positives_and_sanitizes_author() {
+        // Bloqueia CPF formatado e 11 dígitos isolados
+        assert_eq!(detect_pii_in_text("CPF 123.456.789-01 informado"), Some("CPF"));
+        assert_eq!(detect_pii_in_text("Doc 12345678901 no cadastro"), Some("CPF"));
+
+        // Bloqueia telefones brasileiros
+        assert_eq!(detect_pii_in_text("Contato (27) 99988-7766"), Some("telefone"));
+        assert_eq!(detect_pii_in_text("Ligar +55 27 99988-7766"), Some("telefone"));
+        assert_eq!(detect_pii_in_text("Tel 27 3348-9200"), Some("telefone"));
+
+        // Bloqueia e-mail
+        assert_eq!(detect_pii_in_text("Avisado via maria.silva@ifes.edu.br"), Some("e-mail"));
+
+        // Zero falsos positivos em anos, portarias e IDs Lattes de 16 dígitos
+        assert_eq!(detect_pii_in_text("Portaria 123/2024 do campus Serra"), None);
+        assert_eq!(detect_pii_in_text("Lattes 0059221043399777 conferido em 2026"), None);
+        assert_eq!(detect_pii_in_text("Transferido em 2024 conforme DGP"), None);
+
+        // Validação rejeita operação com PII no reason ou new_value
+        assert!(validate_operation_for_etl(&make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "name",
+            None,
+            "Ada Lovelace",
+            "Confirmado por telefone (27) 99988-7766"
+        ))
+        .is_err());
+
+        // Sanitização de author
+        assert_eq!(sanitize_public_author("admin@admin.com"), "admin");
+        assert_eq!(sanitize_public_author("curador.serra"), "curador.serra");
+        assert_eq!(sanitize_public_author("   "), "local");
+    }
+
+    #[test]
+    fn build_curations_json_unions_remote_sorts_chronologically_and_marks_sent() {
+        let mut op_local_late = make_set_field_op(
+            "person",
+            "person:lattes:0059221043399777",
+            "campus",
+            Some("campus:serra"),
+            "campus:vitoria",
+            "Lotação atualizada em 2026",
+        );
+        op_local_late.op_id = "op-local-2".into();
+        op_local_late.created_at = "2026-12-09T15:00:00Z".into();
+        op_local_late.author = "admin@admin.com".into();
+
+        let op_local_merge = CurationOperation {
+            op_id: "op-local-1".into(),
+            op: "merge".into(),
+            entity_type: "person".into(),
+            horizon_id: "person:lattes:A".into(),
+            target_route: "researchers".into(),
+            field: None,
+            old_value: None,
+            new_value: None,
+            keep_horizon_id: Some("person:lattes:A".into()),
+            merged_horizon_ids: Some(vec!["person:lattes:B".into()]),
+            reason: "Duplicata confirmada".into(),
+            author: "curador@ifes.edu.br".into(),
+            created_at: "2026-12-09T13:00:00Z".into(),
+            status: "pending".into(),
+            report_outcome: None,
+            report_reason: None,
+            report_source_value: None,
+        };
+
+        let remote = serde_json::json!({
+            "format_version": 1,
+            "operations": [
+                {
+                    "op_id": "op-remote-0",
+                    "op": "set_field",
+                    "entity_type": "organization",
+                    "horizon_id": "organization:1",
+                    "field": "name",
+                    "old_value": "IFES",
+                    "new_value": "Instituto Federal",
+                    "reason": "Enviado por outro curador",
+                    "author": "colega",
+                    "created_at": "2026-12-09T10:00:00Z"
+                },
+                {
+                    "op_id": "op-local-1",
+                    "op": "merge",
+                    "entity_type": "person",
+                    "keep_horizon_id": "person:lattes:A",
+                    "merged_horizon_ids": ["person:lattes:OLD"],
+                    "reason": "Versão antiga",
+                    "author": "colega",
+                    "created_at": "2026-12-09T13:00:00Z"
+                }
+            ]
+        });
+        let remote_bytes = serde_json::to_vec(&remote).unwrap();
+
+        let bytes = build_curations_json(
+            &[op_local_late.clone(), op_local_merge.clone()],
+            Some(&remote_bytes),
+        )
+        .unwrap();
+        let parsed: Json = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(parsed["format_version"], json!(1));
+        let ops = parsed["operations"].as_array().unwrap();
+        assert_eq!(ops.len(), 3);
+        assert_eq!(ops[0]["op_id"], json!("op-remote-0"));
+        assert_eq!(ops[1]["op_id"], json!("op-local-1"));
+        // Local prevalece em caso de mesmo op_id
+        assert_eq!(ops[1]["merged_horizon_ids"], json!(["person:lattes:B"]));
+        assert_eq!(ops[1]["author"], json!("curador"));
+        assert_eq!(ops[2]["op_id"], json!("op-local-2"));
+        assert_eq!(ops[2]["author"], json!("admin"));
+        // Campos internos locais nunca são serializados
+        assert!(ops[2].get("status").is_none());
+        assert!(ops[2].get("target_route").is_none());
+
+        // Testa mark_operations_sent
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+        apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"name": "Ada Lovelace"})),
+            "Nome completo",
+            "admin@admin.com",
+        )
+        .unwrap();
+        let pending = load_all_operations_chronological(&conn).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].status, "pending");
+        let ids: Vec<String> = pending.iter().map(|o| o.op_id.clone()).collect();
+        let changed = mark_operations_sent(&mut conn, &ids).unwrap();
+        assert_eq!(changed, 1);
+        let after = load_all_operations_chronological(&conn).unwrap();
+        assert_eq!(after[0].status, "sent");
     }
 }

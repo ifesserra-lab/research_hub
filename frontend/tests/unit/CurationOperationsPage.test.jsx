@@ -142,4 +142,12 @@ describe('CurationOperationsPage (SEP-045 / Issue #5)', () => {
       });
     });
   });
+
+  it('SEP-047: shows "Enviar correções ao GitHub" shortcut when pending operations exist', async () => {
+    mockApiFetch.mockResolvedValueOnce(SAMPLE_LIST);
+    render(<CurationOperationsPage />);
+
+    const sendLink = await screen.findByRole('link', { name: /enviar correções ao github/i });
+    expect(sendLink.getAttribute('href')).toBe('/horizon');
+  });
 });
