@@ -56,7 +56,28 @@ pub struct CurationStatusCounts {
     pub pending: usize,
     pub sent: usize,
     pub applied: usize,
+    pub already_matched: usize,
     pub conflict: usize,
+    pub invalid: usize,
+    pub missing_record: usize,
+    pub superseded: usize,
+}
+
+/// Summary of `curation_report.json` reconciliation and local reapplication
+/// executed at the end of `import_horizon_v2_archive` (SEP-048 / Issue #8).
+#[derive(serde::Serialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct CurationImportSummary {
+    pub report_present: bool,
+    pub updated: usize,
+    pub applied: usize,
+    pub already_matched: usize,
+    pub conflict: usize,
+    pub invalid: usize,
+    pub missing_record: usize,
+    pub superseded: usize,
+    pub aliases_resolved: usize,
+    pub reapplied: usize,
+    pub reapply_skipped: usize,
 }
 
 #[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
@@ -629,7 +650,11 @@ pub fn list_operations(
                 "pending" => counts.pending += n,
                 "sent" => counts.sent += n,
                 "applied" => counts.applied += n,
+                "already_matched" => counts.already_matched += n,
                 "conflict" => counts.conflict += n,
+                "invalid" => counts.invalid += n,
+                "missing_record" => counts.missing_record += n,
+                "superseded" => counts.superseded += n,
                 _ => {}
             }
         }
@@ -1326,6 +1351,317 @@ pub fn mark_operations_sent(
     Ok(updated)
 }
 
+/// Allowed `outcome` values returned by `horizon_etl` inside `curation_report.json` (SEP-048).
+pub const REPORT_OUTCOMES: &[&str] = &[
+    "applied",
+    "already_matched",
+    "conflict",
+    "invalid",
+    "missing_record",
+    "superseded",
+];
+
+fn propagate_horizon_id_alias(
+    tx: &rusqlite::Transaction<'_>,
+    old_hid: &str,
+    new_hid: &str,
+    now: &str,
+) -> Result<(), AppError> {
+    // 1) Update horizon_id on any other open (pending/sent) operation referencing old_hid.
+    tx.execute(
+        "UPDATE hv2_curation_operations \
+         SET horizon_id = ?1, updated_at = ?2 \
+         WHERE status IN ('pending', 'sent') AND horizon_id = ?3",
+        params![new_hid, now, old_hid],
+    )?;
+
+    // 2) Update occurrences inside merged_horizon_ids_json for open merge operations.
+    let mut stmt = tx.prepare(
+        "SELECT op_id, merged_horizon_ids_json FROM hv2_curation_operations \
+         WHERE status IN ('pending', 'sent') AND op = 'merge' AND merged_horizon_ids_json IS NOT NULL",
+    )?;
+    let rows: Vec<(String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+
+    for (op_id, raw_json) in rows {
+        if let Ok(mut list) = serde_json::from_str::<Vec<String>>(&raw_json) {
+            let mut changed = false;
+            for item in &mut list {
+                if item == old_hid {
+                    *item = new_hid.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                let updated_json = serde_json::to_string(&list).map_err(|e| {
+                    AppError::Internal(format!("falha ao serializar merged_horizon_ids: {e}"))
+                })?;
+                tx.execute(
+                    "UPDATE hv2_curation_operations SET merged_horizon_ids_json = ?1, updated_at = ?2 WHERE op_id = ?3",
+                    params![updated_json, now, op_id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Process `curation_report.json` from the root of `exports_canonical.zip` (SEP-048 / Issue #8):
+/// updates `sent` operations matched by `op_id` with their `outcome`, `source_value`/`reason`,
+/// and resolves + propagates `resolved_horizon_id` aliases to open (`pending`/`sent`) operations.
+pub fn reconcile_curation_report(
+    conn: &mut Connection,
+    report_bytes: Option<&[u8]>,
+) -> Result<CurationImportSummary, AppError> {
+    let mut summary = CurationImportSummary::default();
+    let Some(bytes) = report_bytes else {
+        return Ok(summary);
+    };
+    summary.report_present = true;
+
+    let text = match std::str::from_utf8(bytes) {
+        Ok(t) => t.trim(),
+        Err(_) => return Ok(summary),
+    };
+    if text.is_empty() {
+        return Ok(summary);
+    }
+
+    let parsed: Json = match serde_json::from_str(text) {
+        Ok(v) => v,
+        Err(_) => return Ok(summary),
+    };
+    let entries = if let Some(arr) = parsed.as_array() {
+        arr
+    } else if let Some(arr) = parsed.get("results").and_then(|v| v.as_array()) {
+        arr
+    } else if let Some(arr) = parsed.get("operations").and_then(|v| v.as_array()) {
+        arr
+    } else {
+        return Ok(summary);
+    };
+
+    let now = now_utc_iso8601(conn)?;
+    let tx = conn.transaction()?;
+
+    for entry in entries {
+        let Some(op_id) = entry
+            .get("op_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let Some(outcome) = entry
+            .get("outcome")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|o| REPORT_OUTCOMES.contains(o))
+        else {
+            continue;
+        };
+
+        let existing: Option<(String, String)> = tx
+            .query_row(
+                "SELECT horizon_id, status FROM hv2_curation_operations WHERE op_id = ?1",
+                [op_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let Some((old_hid, current_status)) = existing else {
+            continue;
+        };
+        if current_status != "sent" {
+            continue;
+        }
+
+        let source_value = entry.get("source_value").and_then(json_to_optional_string);
+        let reason = entry.get("reason").and_then(json_to_optional_string);
+        let resolved_hid = entry
+            .get("resolved_horizon_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        let final_hid = match resolved_hid {
+            Some(new_hid) if new_hid != old_hid => {
+                summary.aliases_resolved += 1;
+                propagate_horizon_id_alias(&tx, &old_hid, new_hid, &now)?;
+                new_hid.to_string()
+            }
+            _ => old_hid,
+        };
+
+        tx.execute(
+            "UPDATE hv2_curation_operations \
+             SET status = ?1, horizon_id = ?2, report_outcome = ?1, \
+                 report_reason = ?3, report_source_value = ?4, updated_at = ?5 \
+             WHERE op_id = ?6",
+            params![outcome, final_hid, reason, source_value, now, op_id],
+        )?;
+
+        summary.updated += 1;
+        match outcome {
+            "applied" => summary.applied += 1,
+            "already_matched" => summary.already_matched += 1,
+            "conflict" => summary.conflict += 1,
+            "invalid" => summary.invalid += 1,
+            "missing_record" => summary.missing_record += 1,
+            "superseded" => summary.superseded += 1,
+            _ => {}
+        }
+    }
+
+    tx.commit()?;
+    Ok(summary)
+}
+
+fn find_hv2_row_id_by_horizon_id(
+    conn: &Connection,
+    route: &str,
+    entity_type: &str,
+    horizon_id: &str,
+) -> Result<Option<(String, i64)>, AppError> {
+    let mut candidate_routes: Vec<&str> = vec![route];
+    if entity_type == "person" {
+        if route != "researchers" {
+            candidate_routes.push("researchers");
+        }
+        if route != "students" {
+            candidate_routes.push("students");
+        }
+    }
+    for r in candidate_routes {
+        let Ok(def) = registry::by_horizon_v2_route(r) else {
+            continue;
+        };
+        let sql = format!("SELECT id FROM {} WHERE horizon_id = ?1 LIMIT 1", def.table);
+        if let Some(id) = conn
+            .query_row(&sql, [horizon_id], |row| row.get::<_, i64>(0))
+            .optional()?
+        {
+            return Ok(Some((r.to_string(), id)));
+        }
+    }
+    Ok(None)
+}
+
+/// Reapply all open curation operations (`pending`, `sent`, `conflict`) in chronological
+/// order onto the freshly imported `hv2_*` tables (SEP-048 / Issue #8, Q1).
+/// Never creates new curation operations and safely skips targets missing from the new ZIP.
+pub fn reapply_open_operations(conn: &mut Connection) -> Result<(usize, usize), AppError> {
+    let all_ops = load_all_operations_chronological(conn)?;
+    let mut reapplied = 0usize;
+    let mut skipped = 0usize;
+
+    for op in all_ops {
+        if !matches!(op.status.as_str(), "pending" | "sent" | "conflict") {
+            continue;
+        }
+        match op.op.as_str() {
+            "set_field" => {
+                let Some(field) = op.field.as_deref().filter(|f| !f.is_empty() && *f != "id" && *f != "horizon_id") else {
+                    skipped += 1;
+                    continue;
+                };
+                let Some((resolved_route, row_id)) =
+                    find_hv2_row_id_by_horizon_id(conn, &op.target_route, &op.entity_type, &op.horizon_id)?
+                else {
+                    skipped += 1;
+                    continue;
+                };
+                let Ok(def) = registry::by_horizon_v2_route(&resolved_route) else {
+                    skipped += 1;
+                    continue;
+                };
+                if !def.has_column(field) {
+                    skipped += 1;
+                    continue;
+                }
+
+                let new_raw = if let Some(rel_target) = relational_target_route(field) {
+                    let current = crud::hv2_get(conn, &resolved_route, row_id)?;
+                    let old_raw = current.get(field).and_then(json_to_optional_string);
+                    match resolve_new_relational_value(
+                        conn,
+                        field,
+                        rel_target,
+                        op.new_value.as_deref(),
+                        old_raw.as_deref(),
+                    ) {
+                        Ok((_, raw)) => raw,
+                        Err(_) => {
+                            skipped += 1;
+                            continue;
+                        }
+                    }
+                } else {
+                    op.new_value.clone()
+                };
+
+                let sql = format!("UPDATE {} SET {} = ?1 WHERE id = ?2", def.table, field);
+                conn.execute(&sql, params![new_raw, row_id])?;
+                reapplied += 1;
+            }
+            "merge" => {
+                let keep_hid = op.keep_horizon_id.as_deref().unwrap_or(&op.horizon_id);
+                let Some((resolved_route, keep_id)) =
+                    find_hv2_row_id_by_horizon_id(conn, &op.target_route, &op.entity_type, keep_hid)?
+                else {
+                    skipped += 1;
+                    continue;
+                };
+                let merged_hids = op.merged_horizon_ids.as_deref().unwrap_or(&[]);
+                let mut source_ids = vec![keep_id];
+                let mut seen = std::collections::HashSet::new();
+                seen.insert(keep_id);
+                for dup_hid in merged_hids {
+                    if let Some((dup_route, dup_id)) =
+                        find_hv2_row_id_by_horizon_id(conn, &resolved_route, &op.entity_type, dup_hid)?
+                    {
+                        if dup_route == resolved_route && seen.insert(dup_id) {
+                            source_ids.push(dup_id);
+                        }
+                    }
+                }
+                if source_ids.len() < 2 {
+                    skipped += 1;
+                    continue;
+                }
+                let keep_rec = crud::hv2_get(conn, &resolved_route, keep_id)?;
+                if crate::special::hv2_merge(conn, &resolved_route, &source_ids, &keep_rec).is_ok() {
+                    reapplied += 1;
+                } else {
+                    skipped += 1;
+                }
+            }
+            _ => {
+                skipped += 1;
+            }
+        }
+    }
+
+    Ok((reapplied, skipped))
+}
+
+/// Full post-import hook for Horizon v2 (`import_horizon_v2_archive`):
+/// reconciles `curation_report.json` (if present) and reapplies open (`pending`, `sent`,
+/// `conflict`) curation operations locally.
+pub fn reconcile_and_reapply_after_import(
+    conn: &mut Connection,
+    report_bytes: Option<&[u8]>,
+) -> Result<CurationImportSummary, AppError> {
+    let mut summary = reconcile_curation_report(conn, report_bytes)?;
+    let (reapplied, skipped) = reapply_open_operations(conn)?;
+    summary.reapplied = reapplied;
+    summary.reapply_skipped = skipped;
+    Ok(summary)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1989,5 +2325,160 @@ mod tests {
         assert_eq!(changed, 1);
         let after = load_all_operations_chronological(&conn).unwrap();
         assert_eq!(after[0].status, "sent");
+    }
+
+    #[test]
+    fn reconcile_curation_report_updates_all_six_outcomes_and_propagates_aliases() {
+        let mut conn = db::open_in_memory().unwrap();
+        let insert_op = |c: &Connection, id: &str, hid: &str, status: &str| {
+            c.execute(
+                "INSERT INTO hv2_curation_operations \
+                 (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+                  reason, author, created_at, status, updated_at) \
+                 VALUES (?1, 'set_field', 'person', ?2, 'researchers', 'name', 'Old', 'New', \
+                         'Motivo', 'admin', '2026-12-09T14:00:00Z', ?3, '2026-12-09T14:00:00Z')",
+                params![id, hid, status],
+            )
+            .unwrap();
+        };
+
+        insert_op(&conn, "op-1", "person:lattes:old-1", "sent");
+        insert_op(&conn, "op-2", "person:lattes:2", "sent");
+        insert_op(&conn, "op-3", "person:lattes:3", "sent");
+        insert_op(&conn, "op-4", "person:lattes:4", "sent");
+        insert_op(&conn, "op-5", "person:lattes:5", "sent");
+        insert_op(&conn, "op-6", "person:lattes:6", "sent");
+        // Operação pending apontando para o mesmo horizon_id antigo de op-1 deve receber o alias propagado
+        insert_op(&conn, "op-pending-alias", "person:lattes:old-1", "pending");
+
+        // Relatório ausente -> report_present = false, zero alterações
+        let none_summary = reconcile_curation_report(&mut conn, None).unwrap();
+        assert!(!none_summary.report_present);
+        assert_eq!(none_summary.updated, 0);
+
+        let report = serde_json::json!({
+            "format_version": 1,
+            "results": [
+                {
+                    "op_id": "op-1",
+                    "outcome": "applied",
+                    "resolved_horizon_id": "person:lattes:canonical-1"
+                },
+                { "op_id": "op-2", "outcome": "already_matched" },
+                { "op_id": "op-3", "outcome": "conflict", "source_value": "campus:colatina" },
+                { "op_id": "op-4", "outcome": "invalid", "reason": "Valor rejeitado pelo ETL" },
+                { "op_id": "op-5", "outcome": "missing_record" },
+                { "op_id": "op-6", "outcome": "superseded" },
+                { "op_id": "op-unknown-from-other-curator", "outcome": "applied" }
+            ]
+        });
+        let bytes = serde_json::to_vec(&report).unwrap();
+        let summary = reconcile_curation_report(&mut conn, Some(&bytes)).unwrap();
+
+        assert!(summary.report_present);
+        assert_eq!(summary.updated, 6);
+        assert_eq!(summary.applied, 1);
+        assert_eq!(summary.already_matched, 1);
+        assert_eq!(summary.conflict, 1);
+        assert_eq!(summary.invalid, 1);
+        assert_eq!(summary.missing_record, 1);
+        assert_eq!(summary.superseded, 1);
+        assert_eq!(summary.aliases_resolved, 1);
+
+        let listed = list_operations(&conn, None).unwrap();
+        assert_eq!(listed.counts.pending, 1);
+        assert_eq!(listed.counts.sent, 0);
+        assert_eq!(listed.counts.applied, 1);
+        assert_eq!(listed.counts.already_matched, 1);
+        assert_eq!(listed.counts.conflict, 1);
+        assert_eq!(listed.counts.invalid, 1);
+        assert_eq!(listed.counts.missing_record, 1);
+        assert_eq!(listed.counts.superseded, 1);
+
+        let by_id = |id: &str| listed.items.iter().find(|o| o.op_id == id).unwrap();
+        assert_eq!(by_id("op-1").horizon_id, "person:lattes:canonical-1");
+        // Alias propagado para operação pending!
+        assert_eq!(by_id("op-pending-alias").horizon_id, "person:lattes:canonical-1");
+        assert_eq!(by_id("op-3").status, "conflict");
+        assert_eq!(by_id("op-3").report_source_value.as_deref(), Some("campus:colatina"));
+        assert_eq!(by_id("op-4").status, "invalid");
+        assert_eq!(by_id("op-4").report_reason.as_deref(), Some("Valor rejeitado pelo ETL"));
+    }
+
+    #[test]
+    fn reapply_open_operations_reapplies_pending_sent_and_conflict_including_relational_and_merge() {
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (12, 'Ada Dup', 'person:lattes:dup12')",
+            [],
+        )
+        .unwrap();
+
+        // 1) set_field relacional pending (campus -> campus:vitoria)
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-rel', 'set_field', 'person', 'person:lattes:0059221043399777', 'researchers', \
+                     'campus', 'campus:serra', 'campus:vitoria', 'Mudou campus', 'admin', \
+                     '2026-12-09T10:00:00Z', 'pending', '2026-12-09T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 2) set_field escalar em conflict (mantém correção ativa — Q1)
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, report_outcome, report_source_value, updated_at) \
+             VALUES ('op-conf', 'set_field', 'person', 'person:lattes:0059221043399777', 'researchers', \
+                     'name', 'Ada', 'Ada Lovelace', 'Nome oficial', 'admin', \
+                     '2026-12-09T11:00:00Z', 'conflict', 'conflict', 'Ada Byron', '2026-12-09T11:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 3) merge sent (ainda em PR aberto)
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, merged_horizon_ids_json, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-merge', 'merge', 'person', 'person:lattes:0059221043399777', 'researchers', \
+                     '[\"person:lattes:dup12\"]', 'Duplicata', 'admin', \
+                     '2026-12-09T12:00:00Z', 'sent', '2026-12-09T12:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 4) operação pending para registro ausente no novo ZIP -> skipped sem erro
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-missing', 'set_field', 'person', 'person:lattes:nao-existe', 'researchers', \
+                     'name', 'X', 'Y', 'Teste', 'admin', \
+                     '2026-12-09T13:00:00Z', 'pending', '2026-12-09T13:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 5) operação applied não deve ser reaplicada
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-applied', 'set_field', 'person', 'person:lattes:0059221043399777', 'researchers', \
+                     'name', 'Ada', 'NAO DEVE APLICAR', 'Já aplicado', 'admin', \
+                     '2026-12-09T14:00:00Z', 'applied', '2026-12-09T14:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let (reapplied, skipped) = reapply_open_operations(&mut conn).unwrap();
+        assert_eq!(reapplied, 3);
+        assert_eq!(skipped, 1);
+
+        let rec = crud::hv2_get(&conn, "researchers", 10).unwrap();
+        assert_eq!(rec["name"], json!("Ada Lovelace"));
+        let campus_str = rec["campus"].as_str().unwrap();
+        assert!(campus_str.contains("campus:vitoria"));
+        assert!(matches!(crud::hv2_get(&conn, "researchers", 12), Err(AppError::NotFound)));
     }
 }

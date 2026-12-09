@@ -150,4 +150,79 @@ describe('CurationOperationsPage (SEP-045 / Issue #5)', () => {
     const sendLink = await screen.findByRole('link', { name: /enviar correções ao github/i });
     expect(sendLink.getAttribute('href')).toBe('/horizon');
   });
+
+  it('SEP-048: renders conflict source_value, invalid reason, and filters by report outcomes', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        items: [
+          {
+            op_id: 'op-conf-1',
+            op: 'set_field',
+            entity_type: 'person',
+            horizon_id: 'person:lattes:10',
+            target_route: 'researchers',
+            field: 'campus',
+            old_value: 'campus:serra',
+            new_value: 'campus:vitoria',
+            reason: 'Mudança de lotação',
+            author: 'admin',
+            created_at: '2026-12-09T14:00:00Z',
+            status: 'conflict',
+            report_outcome: 'conflict',
+            report_source_value: 'campus:colatina',
+          },
+          {
+            op_id: 'op-inv-1',
+            op: 'set_field',
+            entity_type: 'initiative',
+            horizon_id: 'initiative:1',
+            target_route: 'initiatives',
+            field: 'status',
+            old_value: 'Unknown',
+            new_value: 'InvalidStatus',
+            reason: 'Teste',
+            author: 'admin',
+            created_at: '2026-12-09T13:00:00Z',
+            status: 'invalid',
+            report_outcome: 'invalid',
+            report_reason: 'Status fora da lista canônica',
+          },
+        ],
+        counts: {
+          total: 2,
+          pending: 0,
+          sent: 0,
+          applied: 0,
+          already_matched: 0,
+          conflict: 1,
+          invalid: 1,
+          missing_record: 0,
+          superseded: 0,
+        },
+      })
+      .mockResolvedValueOnce({
+        items: [],
+        counts: {
+          total: 2,
+          pending: 0,
+          sent: 0,
+          applied: 0,
+          already_matched: 0,
+          conflict: 1,
+          invalid: 1,
+          missing_record: 0,
+          superseded: 0,
+        },
+      });
+
+    render(<CurationOperationsPage />);
+
+    expect(await screen.findByText(/campus:colatina/)).toBeTruthy();
+    expect(screen.getByText(/Status fora da lista canônica/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /inválidas/i }));
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/horizon-v2/curation/operations?status=invalid');
+    });
+  });
 });

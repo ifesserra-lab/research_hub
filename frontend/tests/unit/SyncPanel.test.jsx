@@ -767,6 +767,49 @@ describe('SyncPanel (Egressos - US4)', () => {
       await screen.findByText(/3 operações de curadoria enviadas/i)
     ).toBeDefined();
   });
+
+  it('SEP-048: shows curation reconciliation summary when download returns curation_report', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: 'https://github.com/ifesserra-lab/horizon_etl/blob/main/exports_canonical.zip',
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_rows: 10,
+        tables: [{ table: 'researchers', rows: 10 }],
+        snapshot: null,
+        curation_report: {
+          report_present: true,
+          updated: 2,
+          applied: 1,
+          already_matched: 0,
+          conflict: 1,
+          invalid: 0,
+          missing_record: 0,
+          superseded: 0,
+          aliases_resolved: 1,
+          reapplied: 3,
+          reapply_skipped: 0,
+        },
+      });
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    const summary = await screen.findByTestId('curation-reconcile-summary');
+    expect(summary.textContent).toMatch(/2 atualizada\(s\) pelo relatório/i);
+    expect(summary.textContent).toMatch(/3 reaplicada\(s\) localmente/i);
+    expect(summary.textContent).toMatch(/1 alias resolvido/i);
+  });
 });
 
 

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 pub const ORIGINAL_ARCHIVE: &str = "original.zip";
 pub const HORIZON_V2_ORIGINAL_ARCHIVE: &str = "horizon_v2_original.zip";
 pub const HORIZON_IDS_FILENAME: &str = "horizon_ids_canonical.json";
+pub const CURATION_REPORT_FILENAME: &str = "curation_report.json";
 pub const MAX_MISSING_HORIZON_ID_SAMPLE: usize = 100;
 
 #[derive(serde::Serialize, Clone, Debug)]
@@ -55,6 +56,8 @@ pub struct ImportSummary {
     pub snapshot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub horizon_id_report: Option<HorizonIdImportReport>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curation_report: Option<crate::curation_domain::CurationImportSummary>,
 }
 
 /// Lê `horizon_ids_canonical.json` (formato encapsulado `{"ids": [...]}` ou array raiz `[...]`)
@@ -449,6 +452,7 @@ where
         total_rows: total,
         snapshot: snapshot_path,
         horizon_id_report,
+        curation_report: None,
     })
 }
 
@@ -495,7 +499,7 @@ pub fn import_horizon_v2_archive<F>(
 where
     F: FnMut(TableLoaded),
 {
-    import_archive_with_defs(
+    let mut summary = import_archive_with_defs(
         conn,
         archive_bytes,
         data_dir,
@@ -504,7 +508,33 @@ where
         HORIZON_V2_ORIGINAL_ARCHIVE,
         true,
         on_table,
-    )
+    )?;
+
+    // SEP-048 / Issue #8: read optional curation_report.json from the ZIP root,
+    // reconcile sent operations + resolved aliases, and reapply open operations locally.
+    let report_bytes = read_optional_zip_entry(archive_bytes, CURATION_REPORT_FILENAME)?;
+    let curation_summary = crate::curation_domain::reconcile_and_reapply_after_import(
+        conn,
+        report_bytes.as_deref(),
+    )?;
+    summary.curation_report = Some(curation_summary);
+    Ok(summary)
+}
+
+fn read_optional_zip_entry(
+    archive_bytes: &[u8],
+    entry_name: &str,
+) -> Result<Option<Vec<u8>>, AppError> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(archive_bytes))
+        .map_err(|e| AppError::Validation(format!("não é um arquivo zip válido: {e}")))?;
+    let mut file = match archive.by_name(entry_name) {
+        Ok(f) => f,
+        Err(zip::result::ZipError::FileNotFound) => return Ok(None),
+        Err(e) => return Err(AppError::Validation(format!("falha ao ler '{entry_name}': {e}"))),
+    };
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf)?;
+    Ok(Some(buf))
 }
 
 pub fn looks_like_zip(path: &Path) -> bool {
@@ -1288,5 +1318,94 @@ mod horizon_id_tests {
             .query_row("SELECT COUNT(*) FROM hv2_curation_operations WHERE op_id = 'op-keep-1'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1, "operações de curadoria devem sobreviver à reimportação do ZIP");
+    }
+
+    /// SEP-048 / Issue #8: importação de `exports_canonical.zip` lê `curation_report.json` da raiz,
+    /// atualiza status + `resolved_horizon_id` e reaplica `pending`/`sent`/`conflict` na base local.
+    #[test]
+    fn import_horizon_v2_reconciles_curation_report_and_reapplies_open_operations() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1) Operação sent que receberá outcome=applied + resolved_horizon_id no relatório
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-sent-applied', 'set_field', 'person', 'person:lattes:old', 'researchers', \
+                     'name', 'Ada', 'Ada Lovelace', 'Nome', 'admin', '2026-12-09T10:00:00Z', 'sent', '2026-12-09T10:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 2) Operação pending no mesmo horizon_id antigo -> deve herdar resolved_horizon_id e ser reaplicada!
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-pending-campus', 'set_field', 'person', 'person:lattes:old', 'researchers', \
+                     'campus', 'campus:serra', 'campus:vitoria', 'Mudou campus', 'admin', \
+                     '2026-12-09T11:00:00Z', 'pending', '2026-12-09T11:00:00Z')",
+            [],
+        )
+        .unwrap();
+        // 3) Operação sent que receberá conflict com source_value -> permanece ativa localmente
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
+              reason, author, created_at, status, updated_at) \
+             VALUES ('op-sent-conflict', 'set_field', 'person', 'person:lattes:canonical', 'researchers', \
+                     'name', 'Ada', 'Ada Lovelace Curada', 'Nome oficial', 'admin', \
+                     '2026-12-09T12:00:00Z', 'sent', '2026-12-09T12:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let zip = make_hv2_zip(&[
+            (
+                "campuses_canonical.json",
+                r#"[{"id": 1, "name": "Serra"}, {"id": 2, "name": "Vitória"}]"#,
+            ),
+            (
+                "researchers_canonical.json",
+                r#"[{"id": 10, "name": "Ada Origem", "campus": {"id": 1, "name": "Serra"}}]"#,
+            ),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [
+                    {"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"},
+                    {"entity_type": "campus", "id": 2, "horizon_id": "campus:vitoria"},
+                    {"entity_type": "person", "id": 10, "horizon_id": "person:lattes:canonical"}
+                ]}"#,
+            ),
+            (
+                "curation_report.json",
+                r#"{
+                    "format_version": 1,
+                    "results": [
+                        {"op_id": "op-sent-applied", "outcome": "applied", "resolved_horizon_id": "person:lattes:canonical"},
+                        {"op_id": "op-sent-conflict", "outcome": "conflict", "source_value": "Ada Origem"}
+                    ]
+                }"#,
+            ),
+        ]);
+
+        let summary = import_horizon_v2_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        let crep = summary.curation_report.expect("curation_report esperado no hv2");
+        assert!(crep.report_present);
+        assert_eq!(crep.updated, 2);
+        assert_eq!(crep.applied, 1);
+        assert_eq!(crep.conflict, 1);
+        assert_eq!(crep.aliases_resolved, 1);
+        assert_eq!(crep.reapplied, 2); // op-pending-campus + op-sent-conflict
+        assert_eq!(crep.reapply_skipped, 0);
+
+        // Verifica que o registro local 10 reflete tanto o campus pending quanto o nome em conflict
+        let rec = crate::crud::hv2_get(&conn, "researchers", 10).unwrap();
+        assert_eq!(rec["name"], serde_json::json!("Ada Lovelace Curada"));
+        assert!(rec["campus"].as_str().unwrap().contains("campus:vitoria"));
+
+        // Horizon legado nunca preenche curation_report
+        let legacy = import_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        assert!(legacy.curation_report.is_none());
     }
 }

@@ -6,7 +6,11 @@ const STATUS_FILTERS = [
   { key: 'pending', label: 'Pendentes' },
   { key: 'sent', label: 'Enviadas' },
   { key: 'applied', label: 'Aplicadas' },
+  { key: 'already_matched', label: 'Já iguais' },
   { key: 'conflict', label: 'Conflitos' },
+  { key: 'invalid', label: 'Inválidas' },
+  { key: 'missing_record', label: 'Ausentes' },
+  { key: 'superseded', label: 'Substituídas' },
 ];
 
 const STATUS_BADGE_CLASSES = {
@@ -23,7 +27,17 @@ const STATUS_BADGE_CLASSES = {
 export default function CurationOperationsPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [items, setItems] = useState([]);
-  const [counts, setCounts] = useState({ total: 0, pending: 0, sent: 0, applied: 0, conflict: 0 });
+  const [counts, setCounts] = useState({
+    total: 0,
+    pending: 0,
+    sent: 0,
+    applied: 0,
+    already_matched: 0,
+    conflict: 0,
+    invalid: 0,
+    missing_record: 0,
+    superseded: 0,
+  });
   const [loading, setLoading] = useState(true);
   const [busyOpId, setBusyOpId] = useState(null);
   const [error, setError] = useState(null);
@@ -207,6 +221,17 @@ export default function CurationOperationsPage() {
                       >
                         {op.status}
                       </span>
+                      {op.status === 'conflict' && op.report_source_value && (
+                        <div className="mt-1.5 p-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-900">
+                          <span className="font-semibold">Valor na fonte (ETL):</span>{' '}
+                          <code className="font-mono break-all">{op.report_source_value}</code>
+                        </div>
+                      )}
+                      {op.status === 'invalid' && op.report_reason && (
+                        <div className="mt-1.5 p-1.5 rounded bg-rose-50 border border-rose-200 text-[11px] text-rose-900">
+                          <span className="font-semibold">Motivo (ETL):</span> {op.report_reason}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3 align-top text-right">
                       {op.status === 'pending' ? (

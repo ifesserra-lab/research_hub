@@ -59,6 +59,7 @@ export default function DataControlCenter({ apiPrefix = '' }) {
         text: `${summary.total_rows.toLocaleString('pt-BR')} registros em ${summary.tables.length} tabelas.`,
         snapshot: summary.snapshot,
         horizonIdReport: summary.horizon_id_report ?? null,
+        curationReport: summary.curation_report ?? null,
       });
       window.dispatchEvent(new CustomEvent('horizon:imported', { detail: summary }));
     } catch (err) {
@@ -128,6 +129,27 @@ export default function DataControlCenter({ apiPrefix = '' }) {
             {message.horizonIdReport && (
               <HorizonIdReportBanner report={message.horizonIdReport} />
             )}
+            {message.curationReport &&
+              (message.curationReport.updated > 0 ||
+                message.curationReport.reapplied > 0 ||
+                message.curationReport.aliases_resolved > 0) && (
+                <div className="mt-1.5 text-xs text-emerald-800">
+                  Curadoria reconciliada:{' '}
+                  {message.curationReport.updated > 0
+                    ? `${message.curationReport.updated} atualizada(s) pelo relatório`
+                    : null}
+                  {message.curationReport.updated > 0 && message.curationReport.reapplied > 0
+                    ? ', '
+                    : null}
+                  {message.curationReport.reapplied > 0
+                    ? `${message.curationReport.reapplied} reaplicada(s) localmente`
+                    : null}
+                  {message.curationReport.aliases_resolved > 0
+                    ? ` (${message.curationReport.aliases_resolved} alias resolvido)`
+                    : null}
+                  .
+                </div>
+              )}
           </div>
         )}
       </div>

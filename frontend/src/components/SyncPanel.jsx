@@ -278,6 +278,7 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         text: summaryText,
         snapshot: summary.snapshot,
         horizonIdReport: summary.horizon_id_report ?? null,
+        curationReport: summary.curation_report ?? null,
       });
     } catch (err) {
       setMessage({
@@ -480,6 +481,30 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
               {message.horizonIdReport && (
                 <HorizonIdReportBanner report={message.horizonIdReport} />
               )}
+              {message.curationReport &&
+                (message.curationReport.updated > 0 ||
+                  message.curationReport.reapplied > 0 ||
+                  message.curationReport.aliases_resolved > 0) && (
+                  <p
+                    data-testid="curation-reconcile-summary"
+                    className="mt-1.5 text-xs text-emerald-900"
+                  >
+                    Curadoria reconciliada:{' '}
+                    {message.curationReport.updated > 0
+                      ? `${message.curationReport.updated} atualizada(s) pelo relatório`
+                      : null}
+                    {message.curationReport.updated > 0 && message.curationReport.reapplied > 0
+                      ? ', '
+                      : null}
+                    {message.curationReport.reapplied > 0
+                      ? `${message.curationReport.reapplied} reaplicada(s) localmente`
+                      : null}
+                    {message.curationReport.aliases_resolved > 0
+                      ? ` (${message.curationReport.aliases_resolved} alias resolvido)`
+                      : null}
+                    .
+                  </p>
+                )}
               {message.link && (
                 <a
                   href={message.link.url}
