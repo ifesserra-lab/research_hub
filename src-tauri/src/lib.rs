@@ -3,6 +3,7 @@ pub mod ai_chatbot;
 pub mod auth;
 pub mod commands;
 pub mod crud;
+pub mod curation_domain;
 pub mod egressos_dados_domain;
 pub mod egressos_domain;
 pub mod export;
@@ -114,6 +115,9 @@ pub fn run() {
             commands::hv2_create_entity,
             commands::hv2_update_entity,
             commands::hv2_delete_entity,
+            commands::hv2_list_curation_operations,
+            commands::hv2_undo_curation_operation,
+            commands::hv2_relational_options,
             commands::import_canonical_zip,
             commands::export_canonical_zip,
             commands::import_horizon_v2_zip,

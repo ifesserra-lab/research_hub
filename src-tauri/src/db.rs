@@ -17,6 +17,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/008_ai_chat_messages.sql"),
     include_str!("../migrations/009_listagens_cota.sql"),
     include_str!("../migrations/010_horizon_v2_horizon_id.sql"),
+    include_str!("../migrations/011_horizon_curation_operations.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -138,8 +139,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 44,
-            "esperado 44 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota)"
+            count, 45,
+            "esperado 45 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations)"
         );
     }
 
@@ -650,5 +651,71 @@ mod tests {
             .unwrap();
         assert_eq!(name, "Campus Serra");
         assert_eq!(hid, None);
+    }
+
+    /// SEP-045 T002: migração 011 cria `hv2_curation_operations`, índices e constraints CHECK
+    /// em `op` e `status`, atualizando bancos da versão 10 sem perda de dados.
+    #[test]
+    fn migration_011_creates_hv2_curation_operations_with_constraints_and_indexes() {
+        let conn = open_in_memory().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert!(version >= 11, "user_version esperado >= 11, obtido {version}");
+
+        let cols = table_columns(&conn, "hv2_curation_operations");
+        for expected in [
+            "op_id",
+            "op",
+            "entity_type",
+            "horizon_id",
+            "target_route",
+            "field",
+            "old_value",
+            "new_value",
+            "old_raw_value",
+            "merged_horizon_ids_json",
+            "reason",
+            "author",
+            "created_at",
+            "status",
+            "updated_at",
+        ] {
+            assert!(
+                cols.iter().any(|c| c == expected),
+                "hv2_curation_operations: coluna '{expected}' ausente"
+            );
+        }
+
+        for idx in [
+            "idx_hv2_curation_ops_status",
+            "idx_hv2_curation_ops_entity_hid",
+            "idx_hv2_curation_ops_created_at",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "índice {idx} ausente");
+        }
+
+        // CHECK constraints em `op` e `status`
+        assert!(conn
+            .execute(
+                "INSERT INTO hv2_curation_operations \
+                 (op_id, op, entity_type, horizon_id, target_route, field, reason, author, created_at, status, updated_at) \
+                 VALUES ('op-bad', 'delete_all', 'person', 'person:1', 'researchers', 'name', 'motivo', 'admin', '2026-12-09T00:00:00Z', 'pending', '2026-12-09T00:00:00Z')",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO hv2_curation_operations \
+                 (op_id, op, entity_type, horizon_id, target_route, field, reason, author, created_at, status, updated_at) \
+                 VALUES ('op-bad-status', 'set_field', 'person', 'person:1', 'researchers', 'name', 'motivo', 'admin', '2026-12-09T00:00:00Z', 'unknown', '2026-12-09T00:00:00Z')",
+                [],
+            )
+            .is_err());
     }
 }

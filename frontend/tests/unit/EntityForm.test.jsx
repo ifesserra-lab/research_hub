@@ -158,6 +158,94 @@ describe('EntityForm (Horizon v2 & Legacy compatibility)', () => {
     );
     expect(screen.queryByText(/Horizon ID/i)).toBeNull();
   });
+
+  it('SEP-045: requires reason when editing in Horizon v2 and sends _curation_reason on submit', async () => {
+    const onSubmit = vi.fn();
+    const { fireEvent } = await import('@testing-library/react');
+    const fields = [{ name: 'name', label: 'Nome', type: 'text' }];
+
+    render(
+      <EntityForm
+        initialData={{
+          id: 10,
+          name: 'João Silva',
+          horizon_id: 'person:lattes:10',
+        }}
+        fields={fields}
+        basePath="/horizon"
+        showHorizonId={true}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const nameInput = screen.getByDisplayValue('João Silva');
+    fireEvent.change(nameInput, { target: { value: 'João da Silva' } });
+
+    // Tentar salvar sem preencher o motivo deve bloquear
+    fireEvent.click(screen.getByRole('button', { name: /salvar/i }));
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(screen.getByText(/motivo da correção é obrigatório/i)).toBeTruthy();
+
+    // Preencher motivo e salvar
+    const reasonInput = screen.getByLabelText(/motivo da correção/i);
+    fireEvent.change(reasonInput, { target: { value: 'Nome conforme Lattes' } });
+    fireEvent.click(screen.getByRole('button', { name: /salvar/i }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'João da Silva',
+        _curation_reason: 'Nome conforme Lattes',
+      }),
+    );
+  });
+
+  it('SEP-045: loads relational dropdown options for campus in Horizon v2 and submits selected horizon_id', async () => {
+    apiFetch.mockResolvedValueOnce([
+      { id: 1, name: 'Campus Serra', horizon_id: 'campus:serra' },
+      { id: 2, name: 'Campus Vitória', horizon_id: 'campus:vitoria' },
+    ]);
+    const onSubmit = vi.fn();
+    const { fireEvent } = await import('@testing-library/react');
+    const fields = [
+      { name: 'name', label: 'Nome', type: 'text' },
+      { name: 'campus', label: 'Campus ( Vínculo )', type: 'json_readonly' },
+    ];
+
+    render(
+      <EntityForm
+        initialData={{
+          id: 10,
+          name: 'João Silva',
+          campus: JSON.stringify({ id: 1, name: 'Campus Serra' }),
+          horizon_id: 'person:lattes:10',
+        }}
+        fields={fields}
+        basePath="/horizon"
+        showHorizonId={true}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+      />,
+    );
+
+    const select = await screen.findByLabelText(/alterar campus/i);
+    await waitFor(() => {
+      expect(select.querySelectorAll('option').length).toBeGreaterThanOrEqual(3);
+    });
+
+    fireEvent.change(select, { target: { value: 'campus:vitoria' } });
+    fireEvent.change(screen.getByLabelText(/motivo da correção/i), {
+      target: { value: 'Transferido para Vitória' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /salvar/i }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        campus: 'campus:vitoria',
+        _curation_reason: 'Transferido para Vitória',
+      }),
+    );
+  });
 });
 
 describe('EntityPage (apiPrefix and basePath support)', () => {

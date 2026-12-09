@@ -1259,4 +1259,34 @@ mod horizon_id_tests {
         let s_legacy = import_archive(&mut conn, &full_zip, dir.path(), |_| {}).unwrap();
         assert!(s_legacy.horizon_id_report.is_none());
     }
+
+    /// SEP-045 T003: reimportar `exports_canonical.zip` na aba Horizon v2 nunca apaga
+    /// as operações gravadas em `hv2_curation_operations`.
+    #[test]
+    fn import_horizon_v2_preserves_curation_operations_table() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        conn.execute(
+            "INSERT INTO hv2_curation_operations \
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, reason, author, created_at, status, updated_at) \
+             VALUES ('op-keep-1', 'set_field', 'person', 'person:lattes:10', 'researchers', 'name', 'A', 'B', 'Correção', 'admin@admin.com', '2026-12-09T14:00:00Z', 'pending', '2026-12-09T14:00:00Z')",
+            [],
+        )
+        .unwrap();
+
+        let zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [{"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"}]}"#,
+            ),
+        ]);
+        import_horizon_v2_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM hv2_curation_operations WHERE op_id = 'op-keep-1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1, "operações de curadoria devem sobreviver à reimportação do ZIP");
+    }
 }

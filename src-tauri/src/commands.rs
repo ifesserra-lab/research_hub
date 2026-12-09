@@ -141,10 +141,48 @@ pub fn hv2_update_entity(
     entity: String,
     id: i64,
     payload: Record,
+    reason: Option<String>,
 ) -> Result<Record, AppError> {
+    let session = state.require_session()?;
+    let mut conn = state.db()?;
+    crate::curation_domain::apply_set_field_edit(
+        &mut conn,
+        &entity,
+        id,
+        &payload,
+        reason.as_deref().unwrap_or(""),
+        &session.username,
+    )
+}
+
+#[tauri::command(async)]
+pub fn hv2_list_curation_operations(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<crate::curation_domain::CurationOperationsList, AppError> {
     state.require_session()?;
     let conn = state.db()?;
-    crud::hv2_update(&conn, &entity, id, &payload)
+    crate::curation_domain::list_operations(&conn, status.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn hv2_undo_curation_operation(
+    state: State<'_, AppState>,
+    op_id: String,
+) -> Result<(), AppError> {
+    state.require_session()?;
+    let mut conn = state.db()?;
+    crate::curation_domain::undo_pending_operation(&mut conn, &op_id)
+}
+
+#[tauri::command(async)]
+pub fn hv2_relational_options(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<Vec<crate::curation_domain::RelationalOption>, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::curation_domain::list_relational_options(&conn, &target)
 }
 
 #[tauri::command(async)]

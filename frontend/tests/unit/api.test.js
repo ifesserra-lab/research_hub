@@ -1090,3 +1090,33 @@ describe('SEP-044 Horizon v2 horizon_id routing', () => {
     });
   });
 });
+
+describe('SEP-045 Horizon v2 curation operations routing', () => {
+  it('extracts _curation_reason from PUT /horizon-v2/:entity/:id into reason arg', async () => {
+    invoke.mockResolvedValue({ id: 10, name: 'Ada' });
+    await apiFetch('/horizon-v2/researchers/10', {
+      method: 'PUT',
+      body: JSON.stringify({ name: 'Ada', _curation_reason: 'Correção Lattes' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('hv2_update_entity', {
+      entity: 'researchers',
+      id: 10,
+      payload: { name: 'Ada' },
+      reason: 'Correção Lattes',
+    });
+  });
+
+  it('routes curation list, undo and relational-options commands', async () => {
+    invoke.mockResolvedValueOnce({ items: [], counts: { total: 0, pending: 0, sent: 0, applied: 0, conflict: 0 } });
+    await apiFetch('/horizon-v2/curation/operations?status=pending');
+    expect(invoke).toHaveBeenCalledWith('hv2_list_curation_operations', { status: 'pending' });
+
+    invoke.mockResolvedValueOnce(null);
+    await apiFetch('/horizon-v2/curation/operations/op-123', { method: 'DELETE' });
+    expect(invoke).toHaveBeenCalledWith('hv2_undo_curation_operation', { opId: 'op-123' });
+
+    invoke.mockResolvedValueOnce([]);
+    await apiFetch('/horizon-v2/curation/relational-options?target=campuses');
+    expect(invoke).toHaveBeenCalledWith('hv2_relational_options', { target: 'campuses' });
+  });
+});

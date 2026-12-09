@@ -18,6 +18,6 @@ See `.specify/memory/constitution.md` for the binding rules and
 `docs/estudo-migracao-rust-tauri.md` for the reasoning behind the architecture.
 
 <!-- SPECKIT START -->
-Active Plan: `specs/044-horizon-id-identity/plan.md`
+Active Plan: `specs/045-curation-operations-log/plan.md`
 <!-- SPECKIT END -->
 

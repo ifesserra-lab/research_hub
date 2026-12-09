@@ -1,5 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import ProjectStatusBadge from './ProjectStatusBadge';
+import { apiFetch } from '../services/api';
+
+const RELATIONAL_FIELD_TARGETS = {
+  campus: { target: 'campuses', label: 'Campus' },
+  research_group: { target: 'groups', label: 'Grupo de Pesquisa' },
+  organization: { target: 'organizations', label: 'Organização' },
+};
 
 const VALID_ENTITY_ROUTES = new Set([
   'researchers',
@@ -59,8 +66,36 @@ export default function EntityForm({
 }) {
   const [data, setData] = useState(initialData);
   const [copiedHid, setCopiedHid] = useState(false);
+  const [reason, setReason] = useState('');
+  const [reasonError, setReasonError] = useState('');
+  const [relationalOptions, setRelationalOptions] = useState({});
   const isEditing = initialData.id !== undefined && initialData.id !== null;
   const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
+
+  useEffect(() => {
+    if (!showHorizonId || !isEditing) return;
+    const needed = new Set();
+    for (const f of fields || []) {
+      const rel = RELATIONAL_FIELD_TARGETS[f.name];
+      if (rel) needed.add(rel.target);
+    }
+    if (needed.size === 0) return;
+    let active = true;
+    for (const target of needed) {
+      Promise.resolve(apiFetch(`/horizon-v2/curation/relational-options?target=${encodeURIComponent(target)}`))
+        .then((opts) => {
+          if (active && Array.isArray(opts)) {
+            setRelationalOptions((prev) => ({ ...prev, [target]: opts }));
+          }
+        })
+        .catch(() => {
+          // ignore if unavailable in mock/offline tests
+        });
+    }
+    return () => {
+      active = false;
+    };
+  }, [showHorizonId, isEditing, fields]);
 
   const handleCopyHorizonId = async () => {
     if (!horizonId) return;
@@ -83,6 +118,18 @@ export default function EntityForm({
 
   const handleSubmit = (e) => {
     e.preventDefault();
+    if (showHorizonId && isEditing) {
+      const changed = Object.keys(data).some(
+        (k) => k !== 'id' && k !== 'horizon_id' && data[k] !== initialData[k],
+      );
+      if (changed && !reason.trim()) {
+        setReasonError('O motivo da correção é obrigatório.');
+        return;
+      }
+      setReasonError('');
+      onSubmit({ ...data, _curation_reason: reason.trim() });
+      return;
+    }
     onSubmit(data);
   };
 
@@ -208,6 +255,41 @@ export default function EntityForm({
                     <span className="text-slate-400">Nenhum vínculo.</span>
                   )}
                 </div>
+                {showHorizonId && isEditing && RELATIONAL_FIELD_TARGETS[f.name] && (() => {
+                  const relMeta = RELATIONAL_FIELD_TARGETS[f.name];
+                  const opts = relationalOptions[relMeta.target] || [];
+                  const currentVal = typeof data[f.name] === 'string' && !data[f.name].trim().startsWith('{') && !data[f.name].trim().startsWith('[')
+                    ? data[f.name]
+                    : (items[0]?.horizon_id || (opts.find((o) => o.id === items[0]?.id)?.horizon_id ?? ''));
+                  return (
+                    <div className="mt-2">
+                      <label
+                        htmlFor={`rel-select-${f.name}`}
+                        className="block text-xs font-medium text-indigo-700 mb-1"
+                      >
+                        Alterar {relMeta.label} (grava horizon_id na curadoria)
+                      </label>
+                      <select
+                        id={`rel-select-${f.name}`}
+                        aria-label={`Alterar ${relMeta.label}`}
+                        value={currentVal}
+                        onChange={(e) => handleChange(f.name, e.target.value, 'text')}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-indigo-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      >
+                        <option value="">— Selecione ({relMeta.label}) —</option>
+                        {opts.map((opt) => (
+                          <option
+                            key={opt.id}
+                            value={opt.horizon_id || ''}
+                            disabled={!opt.horizon_id}
+                          >
+                            {opt.name} {opt.horizon_id ? `(${opt.horizon_id})` : '(sem horizon_id)'}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })()}
               </div>
             );
           }
@@ -238,6 +320,30 @@ export default function EntityForm({
           );
         })}
       </div>
+      {showHorizonId && isEditing && (
+        <div className="mt-5 pt-4 border-t border-slate-200">
+          <label
+            htmlFor="curation-reason"
+            className="block text-sm font-medium text-slate-800 mb-1"
+          >
+            Motivo da correção <span className="text-rose-600">*</span>
+          </label>
+          <textarea
+            id="curation-reason"
+            rows={2}
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (reasonError) setReasonError('');
+            }}
+            placeholder="Ex.: Lotado no campus Vitória desde 2024 (portaria nº …)"
+            className="w-full px-3 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          />
+          {reasonError && (
+            <p className="mt-1 text-xs font-medium text-rose-600">{reasonError}</p>
+          )}
+        </div>
+      )}
       <div className="flex justify-end mt-6 space-x-3">
         <button
           type="button"
