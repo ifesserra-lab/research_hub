@@ -33,6 +33,23 @@ pub struct ExportSummary {
     pub tables: Vec<TableExported>,
     pub preserved_entries: usize,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parquet_path: Option<String>,
+}
+
+/// Write `canonical_bytes` to `target` and the companion `exports_parquet.zip`
+/// (spec 038) to the same directory atomically (Issue #9 / FR-007):
+/// builds the Parquet archive completely in memory before touching disk so a
+/// conversion failure never writes a partial file.
+pub fn write_dual_horizon_export(
+    target: &std::path::Path,
+    canonical_bytes: &[u8],
+) -> Result<std::path::PathBuf, AppError> {
+    let parquet_bytes = crate::parquet_export::build_parquet_archive(canonical_bytes)?;
+    let parquet_target = target.with_file_name(crate::parquet_export::PARQUET_ARCHIVE_FILENAME);
+    std::fs::write(target, canonical_bytes)?;
+    std::fs::write(&parquet_target, &parquet_bytes)?;
+    Ok(parquet_target)
 }
 
 /// Text back to boolean, accepting every spelling the Python map accepts.
@@ -773,5 +790,31 @@ mod lc_exclusao {
             rows2[0].as_object().unwrap().get("horizon_id").is_none(),
             "horizon_id vazou no export com original: {raw2}"
         );
+    }
+
+    #[test]
+    fn write_dual_horizon_export_writes_sibling_exports_parquet_zip_and_fails_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        let (canonical_bytes, _, _) = build_horizon_v2_archive(&conn, None, |_| {}).unwrap();
+        let chosen = dir.path().join("custom_backup.zip");
+        let parquet_path = write_dual_horizon_export(&chosen, &canonical_bytes).unwrap();
+
+        assert_eq!(parquet_path, dir.path().join("exports_parquet.zip"));
+        assert!(chosen.exists());
+        assert!(parquet_path.exists());
+
+        // Falha atômica: bytes inválidos não gravam nenhum dos dois arquivos
+        let bad_dir = tempfile::tempdir().unwrap();
+        let bad_target = bad_dir.path().join("exports_canonical.zip");
+        assert!(write_dual_horizon_export(&bad_target, b"not a zip").is_err());
+        assert!(!bad_target.exists());
+        assert!(!bad_dir.path().join("exports_parquet.zip").exists());
     }
 }

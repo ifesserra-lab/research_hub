@@ -10,6 +10,7 @@ pub mod export;
 pub mod import;
 pub mod json_io;
 pub mod listagens_cota;
+pub mod parquet_export;
 pub mod parquet_io;
 pub mod db;
 pub mod error;

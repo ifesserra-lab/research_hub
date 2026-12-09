@@ -1386,6 +1386,121 @@ pub async fn upload_horizon_export_with_options(
     Ok(res)
 }
 
+/// Envio atômico duplo do Horizon (`exports_canonical.zip` + `exports_parquet.zip`)
+/// no mesmo diretório e no mesmo commit via Git Data API (`SEP-049` / Issue #9).
+/// Ambos os arquivos são validados contra o limite de tamanho ANTES de qualquer chamada HTTP.
+#[allow(clippy::too_many_arguments)]
+pub async fn upload_horizon_dual_export_with_options(
+    canonical_bytes: Vec<u8>,
+    parquet_bytes: Vec<u8>,
+    data_dir: &Path,
+    project: &str,
+    confirm_overwrite: bool,
+    branch_options: &crate::sync_domain::UploadBranchOptions,
+    client: &GitHubClient,
+    on_progress: OnProgress<'_>,
+) -> Result<UploadResult, AppError> {
+    crate::sync_domain::check_upload_allowed(project)?;
+
+    let file = crate::sync_domain::load_config(data_dir)?;
+    let cfg = crate::sync_domain::effective_project_config(project, &file);
+    if cfg.repo.is_empty() || cfg.branch.is_empty() || cfg.path.is_empty() {
+        return Err(AppError::SyncConfig(
+            "Destino não configurado para este projeto.".into(),
+        ));
+    }
+    crate::sync_domain::validate_path(project, &cfg.path)?;
+    let (owner, repo) = cfg
+        .repo
+        .split_once('/')
+        .ok_or_else(|| {
+            AppError::SyncConfig("Repositório deve estar no formato 'owner/name'.".into())
+        })?;
+    let plan = branch_options.resolve(project, &cfg.branch)?;
+
+    // Validação individual de teto de 100 MB (GitHub / horizon_dashboard) antes de qualquer chamada HTTP
+    if canonical_bytes.len() > client.max_bytes || parquet_bytes.len() > client.max_bytes {
+        return Err(AppError::TooLarge {
+            limit_bytes: client.max_bytes,
+        });
+    }
+
+    let trimmed_path = cfg.path.trim().trim_matches('/');
+    let (dir, canonical_name) = match trimmed_path.rsplit_once('/') {
+        Some((parent, name)) => (parent, name),
+        None => (".", trimmed_path),
+    };
+    let files = vec![
+        (canonical_name.to_string(), canonical_bytes),
+        (
+            crate::parquet_export::PARQUET_ARCHIVE_FILENAME.to_string(),
+            parquet_bytes,
+        ),
+    ];
+    let message = "Export canônico Horizon (JSON + Parquet) ResearchHub";
+
+    if plan.create_new_branch {
+        return client
+            .upload_directory_with_branch(
+                owner,
+                repo,
+                &plan.base_branch,
+                &plan.publish_branch,
+                true,
+                dir,
+                &files,
+                message,
+                project,
+                on_progress,
+            )
+            .await;
+    }
+
+    let dest_info = client
+        .check_destination(owner, repo, &plan.publish_branch, &cfg.path)
+        .await?;
+
+    if !dest_info.branch_exists && branch_options.target_branch.is_some() {
+        return client
+            .upload_directory_with_branch(
+                owner,
+                repo,
+                &plan.base_branch,
+                &plan.publish_branch,
+                true,
+                dir,
+                &files,
+                message,
+                project,
+                on_progress,
+            )
+            .await;
+    }
+
+    if dest_info.file_exists && !confirm_overwrite {
+        return Err(AppError::Conflict(
+            "O arquivo de destino já existe no repositório. Confirme a sobrescrita de exports_canonical.zip e exports_parquet.zip para prosseguir.".into(),
+        ));
+    }
+
+    let mut res = client
+        .upload_directory_with_branch(
+            owner,
+            repo,
+            &plan.publish_branch,
+            &plan.publish_branch,
+            false,
+            dir,
+            &files,
+            message,
+            project,
+            on_progress,
+        )
+        .await?;
+    res.replaced = dest_info.file_exists;
+    Ok(res)
+}
+
 /// Envio exclusivo de `data/curation/horizon_curations.json` do Horizon v2 para o
 /// `horizon_etl` (SEP-047 / Issue #7):
 /// 1. Exige ao menos uma operação `pending`.

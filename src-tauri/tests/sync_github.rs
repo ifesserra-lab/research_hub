@@ -2266,5 +2266,136 @@ async fn horizon_v2_curation_upload_preserves_pending_on_http_error_and_blocks_i
     assert_eq!(ops.counts.sent, 0);
 }
 
+#[tokio::test]
+async fn horizon_dual_export_publishes_canonical_and_parquet_in_same_commit_and_dir() {
+    let server = MockServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+
+    research_hub_lib::sync_domain::set_project_config(
+        data.path(),
+        "horizon",
+        "ifesserra-lab/horizon_etl",
+        "main",
+        "data/exports/exports_canonical.zip",
+    )
+    .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path(
+            "/repos/ifesserra-lab/horizon_etl/git/ref/heads/update/horizon-dual",
+        ))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/blobs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "sha": "dual-blob-sha"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/ref/heads/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "object": { "sha": "base-sha" }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/trees"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "sha": "dual-tree-sha"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/commits"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "sha": "dual-commit-sha",
+            "html_url": "https://github.com/ifesserra-lab/horizon_etl/commit/dual-commit-sha"
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/refs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
+            "ref": "refs/heads/update/horizon-dual"
+        })))
+        .mount(&server)
+        .await;
+
+    let conn = research_hub_lib::db::open_in_memory().unwrap();
+    let (canonical_bytes, _, _) =
+        research_hub_lib::export::build_archive(&conn, None, |_| {}).unwrap();
+    let parquet_bytes =
+        research_hub_lib::parquet_export::build_parquet_archive(&canonical_bytes).unwrap();
+
+    let client = GitHubClient::new(&server.uri(), Some("ghp_test_token".into()));
+    let branch_opts = research_hub_lib::sync_domain::UploadBranchOptions {
+        create_new_branch: true,
+        base_branch: Some("main".into()),
+        new_branch: Some("update/horizon-dual".into()),
+        target_branch: None,
+    };
+
+    let res = research_hub_lib::sync_github::upload_horizon_dual_export_with_options(
+        canonical_bytes.clone(),
+        parquet_bytes.clone(),
+        data.path(),
+        "horizon",
+        false,
+        &branch_opts,
+        &client,
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.commit_sha, "dual-commit-sha");
+    assert!(res.created_branch);
+
+    // Confirma que a árvore única contém exatamente os dois ZIPs no mesmo diretório
+    let requests = server.received_requests().await.unwrap();
+    let tree_req = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/git/trees"))
+        .expect("POST /git/trees esperado");
+    let tree_body: serde_json::Value = serde_json::from_slice(&tree_req.body).unwrap();
+    let paths: Vec<&str> = tree_body["tree"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            "data/exports/exports_canonical.zip",
+            "data/exports/exports_parquet.zip",
+        ]
+    );
+
+    // Limite excedido em um dos arquivos aborta antes de qualquer requisição HTTP
+    let small_server = MockServer::start().await;
+    let small_client = GitHubClient::with_max_bytes(&small_server.uri(), Some("tok".into()), 10);
+    let err = research_hub_lib::sync_github::upload_horizon_dual_export_with_options(
+        canonical_bytes,
+        parquet_bytes,
+        data.path(),
+        "horizon",
+        false,
+        &branch_opts,
+        &small_client,
+        &|_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        research_hub_lib::error::AppError::TooLarge { limit_bytes: 10 }
+    ));
+    assert!(small_server.received_requests().await.unwrap().is_empty());
+}
+
 
 

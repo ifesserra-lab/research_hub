@@ -324,12 +324,13 @@ pub fn export_canonical_zip(
             let _ = app.emit("export://progress", t);
         })?;
 
-    std::fs::write(&target, &bytes)?;
+    let parquet_path = crate::export::write_dual_horizon_export(&target, &bytes)?;
 
     Ok(Some(crate::export::ExportSummary {
         tables,
         preserved_entries: preserved,
         path: target.display().to_string(),
+        parquet_path: Some(parquet_path.display().to_string()),
     }))
 }
 
@@ -408,12 +409,13 @@ pub fn export_horizon_v2_zip(
             let _ = app.emit("horizon-v2-export://progress", t);
         })?;
 
-    std::fs::write(&target, &bytes)?;
+    let parquet_path = crate::export::write_dual_horizon_export(&target, &bytes)?;
 
     Ok(Some(crate::export::ExportSummary {
         tables,
         preserved_entries: preserved,
         path: target.display().to_string(),
+        parquet_path: Some(parquet_path.display().to_string()),
     }))
 }
 
@@ -974,16 +976,18 @@ pub async fn github_upload(
         )
         .await
     } else {
-        let bytes = {
+        let (canonical_bytes, parquet_bytes) = {
             let conn = state.etl_connection()?;
             let original = std::fs::read(data_dir.join(crate::import::ORIGINAL_ARCHIVE)).ok();
             let (b, _tables, _preserved) =
                 crate::export::build_archive(&conn, original.as_deref(), |_| {})?;
-            b
+            let pq = crate::parquet_export::build_parquet_archive(&b)?;
+            (b, pq)
         };
 
-        crate::sync_github::upload_horizon_export_with_options(
-            bytes,
+        crate::sync_github::upload_horizon_dual_export_with_options(
+            canonical_bytes,
+            parquet_bytes,
             &data_dir,
             &project,
             confirm_overwrite.unwrap_or(false),

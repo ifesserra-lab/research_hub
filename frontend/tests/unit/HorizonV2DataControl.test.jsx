@@ -70,4 +70,18 @@ describe('DataControlCenter (Horizon v2 horizon_id_report — SEP-044)', () => {
     expect(banner.textContent).toMatch(/Prof\. Sem ID/i);
     expect(banner.textContent).toMatch(/\+ 101 registros adicionais omitidos/i);
   });
+
+  it('SEP-049: displays sibling exports_parquet.zip path after local export', async () => {
+    mockApiFetch.mockResolvedValueOnce({
+      tables: [{ table: 'campuses', rows: 2 }],
+      preserved_entries: 1,
+      path: '/tmp/exports_canonical.zip',
+      parquet_path: '/tmp/exports_parquet.zip',
+    });
+
+    render(<DataControlCenter apiPrefix="/horizon-v2" />);
+    fireEvent.click(screen.getByRole('button', { name: /exportar \.zip/i }));
+
+    expect(await screen.findByText(/Pacote Parquet: \/tmp\/exports_parquet\.zip/i)).toBeTruthy();
+  });
 });

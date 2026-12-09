@@ -81,6 +81,7 @@ export default function DataControlCenter({ apiPrefix = '' }) {
         type: 'success',
         text: `${summary.tables.length} tabelas exportadas, ${summary.preserved_entries.toLocaleString('pt-BR')} arquivos originais preservados.`,
         snapshot: summary.path,
+        parquetPath: summary.parquet_path ?? null,
       });
     } catch (err) {
       setMessage({ type: 'error', text: err?.message ?? String(err) });
@@ -124,6 +125,11 @@ export default function DataControlCenter({ apiPrefix = '' }) {
             {message.snapshot && (
               <div className="mt-1 text-xs text-slate-500 break-all">
                 Arquivo: {message.snapshot}
+              </div>
+            )}
+            {message.parquetPath && (
+              <div className="mt-1 text-xs text-slate-500 break-all">
+                Pacote Parquet: {message.parquetPath}
               </div>
             )}
             {message.horizonIdReport && (
