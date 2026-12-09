@@ -693,6 +693,123 @@ describe('SyncPanel (Egressos - US4)', () => {
     expect(await screen.findByText(/enviado com sucesso/i)).toBeDefined();
     window.removeEventListener('egressos:imported', importedListener);
   });
+
+  it('SEP-044: displays horizon_id_report warning and missing sample after horizon_v2 GitHub download', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/exports/exports_canonical.zip',
+        last_source_url: 'https://github.com/ifesserra-lab/horizon_etl/blob/main/data/exports/exports_canonical.zip',
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_rows: 105,
+        tables: [{ table: 'campuses', rows: 105 }],
+        snapshot: null,
+        horizon_id_report: {
+          catalog_present: false,
+          total_missing: 105,
+          by_table: [{ table: 'campuses', entity_type: 'campus', missing: 105 }],
+          sample: [{ table: 'campuses', entity_type: 'campus', id: 7, label: 'Campus Serra' }],
+          omitted: 104,
+        },
+      });
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    expect(await screen.findByText(/105 registros em 1 tabelas importados/i)).toBeDefined();
+    const banner = await screen.findByTestId('horizon-id-report');
+    expect(banner.textContent).toMatch(/horizon_ids_canonical\.json não encontrado/i);
+    expect(banner.textContent).toMatch(/Campus Serra/i);
+    expect(banner.textContent).toMatch(/\+ 104 registros adicionais omitidos/i);
+  });
+
+  it('SEP-047: uses data/curation/horizon_curations.json placeholder and shows sent_operations on horizon_v2 upload', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: null,
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        commit_sha: 'abc123456789',
+        html_url: 'https://github.com/ifesserra-lab/horizon_etl/commit/abc123456789',
+        replaced: false,
+        branch: 'update/horizon_v2-20261209-153000',
+        created_branch: true,
+        sent_operations: 3,
+      })
+      .mockResolvedValueOnce([{ name: 'main', commit_sha: '000' }]);
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    const pathInput = screen.getByRole('textbox', { name: /caminho do arquivo/i });
+    expect(pathInput.getAttribute('placeholder')).toBe('data/curation/horizon_curations.json');
+
+    fireEvent.click(screen.getByRole('button', { name: /enviar para o github/i }));
+
+    expect(
+      await screen.findByText(/3 operações de curadoria enviadas/i)
+    ).toBeDefined();
+  });
+
+  it('SEP-048: shows curation reconciliation summary when download returns curation_report', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: 'https://github.com/ifesserra-lab/horizon_etl/blob/main/exports_canonical.zip',
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_rows: 10,
+        tables: [{ table: 'researchers', rows: 10 }],
+        snapshot: null,
+        curation_report: {
+          report_present: true,
+          updated: 2,
+          applied: 1,
+          already_matched: 0,
+          conflict: 1,
+          invalid: 0,
+          missing_record: 0,
+          superseded: 0,
+          aliases_resolved: 1,
+          reapplied: 3,
+          reapply_skipped: 0,
+        },
+      });
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    const summary = await screen.findByTestId('curation-reconcile-summary');
+    expect(summary.textContent).toMatch(/2 atualizada\(s\) pelo relatório/i);
+    expect(summary.textContent).toMatch(/3 reaplicada\(s\) localmente/i);
+    expect(summary.textContent).toMatch(/1 alias resolvido/i);
+  });
 });
 
 

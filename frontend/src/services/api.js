@@ -379,10 +379,17 @@ const ROUTES = [
   [/^\/horizon-v2\/export$/, 'POST', () =>
     invoke('export_horizon_v2_zip')],
 
-  [/^\/horizon-v2\/merge\/([^/?]+)$/, 'POST', (m, b) =>
-    invoke('hv2_merge_entities', {
-      entity: m[1], sourceIds: b.source_ids, resolvedData: b.resolved_data,
-    })],
+  [/^\/horizon-v2\/merge\/([^/?]+)$/, 'POST', (m, b) => {
+    const args = {
+      entity: m[1],
+      sourceIds: b.source_ids,
+      resolvedData: b.resolved_data,
+    };
+    if (b && Object.prototype.hasOwnProperty.call(b, 'reason')) {
+      args.reason = b.reason;
+    }
+    return invoke('hv2_merge_entities', args);
+  }],
 
   [/^\/horizon-v2\/link$/, 'POST', (_m, b) =>
     invoke('hv2_link_entities', {
@@ -390,11 +397,33 @@ const ROUTES = [
       childType: b.child_type, childId: b.child_id,
     })],
 
+  [/^\/horizon-v2\/curation\/operations$/, 'GET', (_m, _b, q) =>
+    invoke('hv2_list_curation_operations', { status: q.get('status') })],
+
+  [/^\/horizon-v2\/curation\/operations\/([^/?]+)$/, 'DELETE', (m) =>
+    invoke('hv2_undo_curation_operation', { opId: decodeURIComponent(m[1]) })],
+
+  [/^\/horizon-v2\/curation\/relational-options$/, 'GET', (_m, _b, q) =>
+    invoke('hv2_relational_options', { target: q.get('target') ?? '' })],
+
+  [/^\/horizon-v2\/([^/?]+)\/by-horizon-id$/, 'GET', (m, _b, q) =>
+    invoke('hv2_get_by_horizon_id', { entity: m[1], horizonId: q.get('horizon_id') ?? '' })],
+
   [/^\/horizon-v2\/([^/?]+)\/(\d+)$/, 'GET', (m) =>
     invoke('hv2_get_entity', { entity: m[1], id: Number(m[2]) })],
 
-  [/^\/horizon-v2\/([^/?]+)\/(\d+)$/, 'PUT', (m, b) =>
-    invoke('hv2_update_entity', { entity: m[1], id: Number(m[2]), payload: b })],
+  [/^\/horizon-v2\/([^/?]+)\/(\d+)$/, 'PUT', (m, b) => {
+    if (b && Object.prototype.hasOwnProperty.call(b, '_curation_reason')) {
+      const { _curation_reason: reason, ...payload } = b;
+      return invoke('hv2_update_entity', {
+        entity: m[1],
+        id: Number(m[2]),
+        payload,
+        reason,
+      });
+    }
+    return invoke('hv2_update_entity', { entity: m[1], id: Number(m[2]), payload: b });
+  }],
 
   [/^\/horizon-v2\/([^/?]+)\/(\d+)$/, 'DELETE', (m) =>
     invoke('hv2_delete_entity', { entity: m[1], id: Number(m[2]) })],

@@ -114,6 +114,17 @@ pub fn hv2_get_entity(
 }
 
 #[tauri::command(async)]
+pub fn hv2_get_by_horizon_id(
+    state: State<'_, AppState>,
+    entity: String,
+    horizon_id: String,
+) -> Result<Record, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crud::hv2_get_by_horizon_id(&conn, &entity, &horizon_id)
+}
+
+#[tauri::command(async)]
 pub fn hv2_create_entity(
     state: State<'_, AppState>,
     entity: String,
@@ -130,10 +141,48 @@ pub fn hv2_update_entity(
     entity: String,
     id: i64,
     payload: Record,
+    reason: Option<String>,
 ) -> Result<Record, AppError> {
+    let session = state.require_session()?;
+    let mut conn = state.db()?;
+    crate::curation_domain::apply_set_field_edit(
+        &mut conn,
+        &entity,
+        id,
+        &payload,
+        reason.as_deref().unwrap_or(""),
+        &session.username,
+    )
+}
+
+#[tauri::command(async)]
+pub fn hv2_list_curation_operations(
+    state: State<'_, AppState>,
+    status: Option<String>,
+) -> Result<crate::curation_domain::CurationOperationsList, AppError> {
     state.require_session()?;
     let conn = state.db()?;
-    crud::hv2_update(&conn, &entity, id, &payload)
+    crate::curation_domain::list_operations(&conn, status.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn hv2_undo_curation_operation(
+    state: State<'_, AppState>,
+    op_id: String,
+) -> Result<(), AppError> {
+    state.require_session()?;
+    let mut conn = state.db()?;
+    crate::curation_domain::undo_pending_operation(&mut conn, &op_id)
+}
+
+#[tauri::command(async)]
+pub fn hv2_relational_options(
+    state: State<'_, AppState>,
+    target: String,
+) -> Result<Vec<crate::curation_domain::RelationalOption>, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::curation_domain::list_relational_options(&conn, &target)
 }
 
 #[tauri::command(async)]
@@ -275,12 +324,13 @@ pub fn export_canonical_zip(
             let _ = app.emit("export://progress", t);
         })?;
 
-    std::fs::write(&target, &bytes)?;
+    let parquet_path = crate::export::write_dual_horizon_export(&target, &bytes)?;
 
     Ok(Some(crate::export::ExportSummary {
         tables,
         preserved_entries: preserved,
         path: target.display().to_string(),
+        parquet_path: Some(parquet_path.display().to_string()),
     }))
 }
 
@@ -359,12 +409,13 @@ pub fn export_horizon_v2_zip(
             let _ = app.emit("horizon-v2-export://progress", t);
         })?;
 
-    std::fs::write(&target, &bytes)?;
+    let parquet_path = crate::export::write_dual_horizon_export(&target, &bytes)?;
 
     Ok(Some(crate::export::ExportSummary {
         tables,
         preserved_entries: preserved,
         path: target.display().to_string(),
+        parquet_path: Some(parquet_path.display().to_string()),
     }))
 }
 
@@ -912,19 +963,10 @@ pub async fn github_upload(
         )
         .await
     } else if project == "horizon_v2" {
-        let bytes = {
-            let conn = state.etl_connection()?;
-            let original =
-                std::fs::read(data_dir.join(crate::import::HORIZON_V2_ORIGINAL_ARCHIVE)).ok();
-            let (b, _tables, _preserved) =
-                crate::export::build_horizon_v2_archive(&conn, original.as_deref(), |_| {})?;
-            b
-        };
-
-        crate::sync_github::upload_horizon_export_with_options(
-            bytes,
+        let mut conn = state.etl_connection()?;
+        crate::sync_github::upload_horizon_v2_curation_with_options(
+            &mut conn,
             &data_dir,
-            &project,
             confirm_overwrite.unwrap_or(false),
             &branch_options,
             &client,
@@ -934,16 +976,18 @@ pub async fn github_upload(
         )
         .await
     } else {
-        let bytes = {
+        let (canonical_bytes, parquet_bytes) = {
             let conn = state.etl_connection()?;
             let original = std::fs::read(data_dir.join(crate::import::ORIGINAL_ARCHIVE)).ok();
             let (b, _tables, _preserved) =
                 crate::export::build_archive(&conn, original.as_deref(), |_| {})?;
-            b
+            let pq = crate::parquet_export::build_parquet_archive(&b)?;
+            (b, pq)
         };
 
-        crate::sync_github::upload_horizon_export_with_options(
-            bytes,
+        crate::sync_github::upload_horizon_dual_export_with_options(
+            canonical_bytes,
+            parquet_bytes,
             &data_dir,
             &project,
             confirm_overwrite.unwrap_or(false),
@@ -1640,10 +1684,18 @@ pub fn hv2_merge_entities(
     entity: String,
     source_ids: Vec<i64>,
     resolved_data: crud::Record,
+    reason: Option<String>,
 ) -> Result<crud::Record, AppError> {
-    state.require_session()?;
+    let session = state.require_session()?;
     let mut conn = state.etl_connection()?;
-    crate::special::hv2_merge(&mut conn, &entity, &source_ids, &resolved_data)
+    crate::curation_domain::apply_merge_with_curation(
+        &mut conn,
+        &entity,
+        &source_ids,
+        &resolved_data,
+        reason.as_deref().unwrap_or(""),
+        &session.username,
+    )
 }
 
 #[tauri::command(async)]

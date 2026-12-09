@@ -33,6 +33,23 @@ pub struct ExportSummary {
     pub tables: Vec<TableExported>,
     pub preserved_entries: usize,
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parquet_path: Option<String>,
+}
+
+/// Write `canonical_bytes` to `target` and the companion `exports_parquet.zip`
+/// (spec 038) to the same directory atomically (Issue #9 / FR-007):
+/// builds the Parquet archive completely in memory before touching disk so a
+/// conversion failure never writes a partial file.
+pub fn write_dual_horizon_export(
+    target: &std::path::Path,
+    canonical_bytes: &[u8],
+) -> Result<std::path::PathBuf, AppError> {
+    let parquet_bytes = crate::parquet_export::build_parquet_archive(canonical_bytes)?;
+    let parquet_target = target.with_file_name(crate::parquet_export::PARQUET_ARCHIVE_FILENAME);
+    std::fs::write(target, canonical_bytes)?;
+    std::fs::write(&parquet_target, &parquet_bytes)?;
+    Ok(parquet_target)
 }
 
 /// Text back to boolean, accepting every spelling the Python map accepts.
@@ -138,7 +155,14 @@ fn read_table(
             orig_types,
         ),
         // No original archive: everything goes out as text, the degraded path.
-        None => (cols.iter().map(|c| (*c).to_string()).collect(), HashMap::new()),
+        // Local-only `horizon_id` (SEP-044) is never emitted into `*_canonical.json`.
+        None => (
+            cols.iter()
+                .filter(|&&c| c != "horizon_id")
+                .map(|c| (*c).to_string())
+                .collect(),
+            HashMap::new(),
+        ),
     };
 
     Ok(TableData { order, types, values, rows })
@@ -722,5 +746,75 @@ mod lc_exclusao {
             }
             assert!(!contem(zip_bytes, SENTINELA_LC_NOME));
         }
+    }
+
+    /// SEP-044 T004: `build_horizon_v2_archive` nunca vaza a coluna local `horizon_id`
+    /// para `*_canonical.json` (nem com original.zip nem no caminho degradado sem original).
+    #[test]
+    fn horizon_v2_export_never_leaks_horizon_id_column() {
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        // Caminho degradado (sem original.zip)
+        let (zip_no_orig, _, _) = build_horizon_v2_archive(&conn, None, |_| {}).unwrap();
+        let mut arc = zip::ZipArchive::new(std::io::Cursor::new(&zip_no_orig)).unwrap();
+        let mut raw = String::new();
+        arc.by_name("campuses_canonical.json").unwrap().read_to_string(&mut raw).unwrap();
+        let rows: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(
+            rows[0].as_object().unwrap().get("horizon_id").is_none(),
+            "horizon_id vazou no export degradado: {raw}"
+        );
+
+        // Caminho com original.zip que não tinha horizon_id
+        let mut orig_bytes = Vec::new();
+        {
+            let mut z = zip::ZipWriter::new(std::io::Cursor::new(&mut orig_bytes));
+            let opts: zip::write::FileOptions<()> = zip::write::FileOptions::default();
+            z.start_file("campuses_canonical.json", opts).unwrap();
+            z.write_all(br#"[{"id": 1, "name": "Serra"}]"#).unwrap();
+            z.finish().unwrap();
+        }
+        let (zip_with_orig, _, _) =
+            build_horizon_v2_archive(&conn, Some(&orig_bytes), |_| {}).unwrap();
+        let mut arc2 = zip::ZipArchive::new(std::io::Cursor::new(&zip_with_orig)).unwrap();
+        let mut raw2 = String::new();
+        arc2.by_name("campuses_canonical.json").unwrap().read_to_string(&mut raw2).unwrap();
+        let rows2: Vec<serde_json::Value> = serde_json::from_str(&raw2).unwrap();
+        assert!(
+            rows2[0].as_object().unwrap().get("horizon_id").is_none(),
+            "horizon_id vazou no export com original: {raw2}"
+        );
+    }
+
+    #[test]
+    fn write_dual_horizon_export_writes_sibling_exports_parquet_zip_and_fails_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        let (canonical_bytes, _, _) = build_horizon_v2_archive(&conn, None, |_| {}).unwrap();
+        let chosen = dir.path().join("custom_backup.zip");
+        let parquet_path = write_dual_horizon_export(&chosen, &canonical_bytes).unwrap();
+
+        assert_eq!(parquet_path, dir.path().join("exports_parquet.zip"));
+        assert!(chosen.exists());
+        assert!(parquet_path.exists());
+
+        // Falha atômica: bytes inválidos não gravam nenhum dos dois arquivos
+        let bad_dir = tempfile::tempdir().unwrap();
+        let bad_target = bad_dir.path().join("exports_canonical.zip");
+        assert!(write_dual_horizon_export(&bad_target, b"not a zip").is_err());
+        assert!(!bad_target.exists());
+        assert!(!bad_dir.path().join("exports_parquet.zip").exists());
     }
 }

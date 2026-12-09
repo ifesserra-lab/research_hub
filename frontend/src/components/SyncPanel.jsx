@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { apiFetch, onSyncProgress } from '../services/api.js';
 import TokenDialog from './TokenDialog.jsx';
+import HorizonIdReportBanner from './HorizonIdReportBanner.jsx';
 
 export function buildSuggestedBranchName(project) {
   const d = new Date();
@@ -252,10 +253,13 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
       });
 
       let summaryText = '';
-      if (project === 'horizon') {
+      if (project === 'horizon' || project === 'horizon_v2') {
         const rows = summary.total_rows ?? 0;
         const tables = summary.tables?.length ?? 0;
         summaryText = `${rows.toLocaleString('pt-BR')} registros em ${tables} tabelas importados com sucesso.`;
+        if (project === 'horizon_v2') {
+          window.dispatchEvent(new CustomEvent('horizon:imported', { detail: summary }));
+        }
       } else if (project === 'egressos') {
         const filesCount = summary.total_files ?? 21;
         const rowsCount = summary.total_rows ?? 0;
@@ -273,6 +277,8 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         type: 'success',
         text: summaryText,
         snapshot: summary.snapshot,
+        horizonIdReport: summary.horizon_id_report ?? null,
+        curationReport: summary.curation_report ?? null,
       });
     } catch (err) {
       setMessage({
@@ -387,11 +393,18 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         setNewBranchName(buildSuggestedBranchName(project));
       }
 
+      const opsSuffix =
+        typeof res?.sent_operations === 'number'
+          ? ` (${res.sent_operations} ${
+              res.sent_operations === 1 ? 'operação de curadoria enviada' : 'operações de curadoria enviadas'
+            })`
+          : '';
+
       setMessage({
         type: 'success',
         text: res?.created_branch
-          ? `Enviado com sucesso! Nova branch criada: ${publishedBranch}`
-          : `Enviado com sucesso na branch ${publishedBranch}!`,
+          ? `Enviado com sucesso! Nova branch criada: ${publishedBranch}${opsSuffix}`
+          : `Enviado com sucesso na branch ${publishedBranch}!${opsSuffix}`,
         canRefreshBranches: true,
         link: {
           url: res.html_url,
@@ -465,6 +478,33 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                   Snapshot de segurança salvo em: {message.snapshot}
                 </p>
               )}
+              {message.horizonIdReport && (
+                <HorizonIdReportBanner report={message.horizonIdReport} />
+              )}
+              {message.curationReport &&
+                (message.curationReport.updated > 0 ||
+                  message.curationReport.reapplied > 0 ||
+                  message.curationReport.aliases_resolved > 0) && (
+                  <p
+                    data-testid="curation-reconcile-summary"
+                    className="mt-1.5 text-xs text-emerald-900"
+                  >
+                    Curadoria reconciliada:{' '}
+                    {message.curationReport.updated > 0
+                      ? `${message.curationReport.updated} atualizada(s) pelo relatório`
+                      : null}
+                    {message.curationReport.updated > 0 && message.curationReport.reapplied > 0
+                      ? ', '
+                      : null}
+                    {message.curationReport.reapplied > 0
+                      ? `${message.curationReport.reapplied} reaplicada(s) localmente`
+                      : null}
+                    {message.curationReport.aliases_resolved > 0
+                      ? ` (${message.curationReport.aliases_resolved} alias resolvido)`
+                      : null}
+                    .
+                  </p>
+                )}
               {message.link && (
                 <a
                   href={message.link.url}
@@ -549,7 +589,7 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
             type="url"
             aria-label="URL do arquivo"
             placeholder={
-              project === 'horizon'
+              project === 'horizon' || project === 'horizon_v2'
                 ? 'https://raw.githubusercontent.com/owner/repo/main/exports/exports_canonical.zip'
                 : project === 'egressos'
                 ? 'https://github.com/owner/repo/tree/main/dados'
@@ -584,6 +624,8 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
               ? 'Configure o repositório e a pasta de destino para publicar os 21 arquivos JSON do Egressos em um único commit.'
               : project === 'src'
               ? 'Configure o repositório e o caminho do arquivo .json para publicar o JSON consolidado do SRC.'
+              : project === 'horizon_v2'
+              ? 'Envia apenas o arquivo de curadoria data/curation/horizon_curations.json em uma nova branch para revisão via Pull Request no horizon_etl.'
               : 'Configure o repositório de destino para exportar a base do Horizon.'}
           </p>
 
@@ -692,6 +734,8 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                       ? 'dados'
                       : project === 'src'
                       ? 'dados/src_consolidado.json'
+                      : project === 'horizon_v2'
+                      ? 'data/curation/horizon_curations.json'
                       : 'exports/exports_canonical.zip'
                   }
                   value={destPath}

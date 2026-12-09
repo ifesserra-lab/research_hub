@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { apiFetch, onHorizonV2ImportProgress } from '../services/api.js';
+import HorizonIdReportBanner from './HorizonIdReportBanner.jsx';
 
 // SEP-018 / SEP-039. The file dialog is opened in Rust, so this component never touches
 // the filesystem and the app declares no filesystem permission.
@@ -57,6 +58,8 @@ export default function DataControlCenter({ apiPrefix = '' }) {
         type: 'success',
         text: `${summary.total_rows.toLocaleString('pt-BR')} registros em ${summary.tables.length} tabelas.`,
         snapshot: summary.snapshot,
+        horizonIdReport: summary.horizon_id_report ?? null,
+        curationReport: summary.curation_report ?? null,
       });
       window.dispatchEvent(new CustomEvent('horizon:imported', { detail: summary }));
     } catch (err) {
@@ -78,6 +81,7 @@ export default function DataControlCenter({ apiPrefix = '' }) {
         type: 'success',
         text: `${summary.tables.length} tabelas exportadas, ${summary.preserved_entries.toLocaleString('pt-BR')} arquivos originais preservados.`,
         snapshot: summary.path,
+        parquetPath: summary.parquet_path ?? null,
       });
     } catch (err) {
       setMessage({ type: 'error', text: err?.message ?? String(err) });
@@ -123,6 +127,35 @@ export default function DataControlCenter({ apiPrefix = '' }) {
                 Arquivo: {message.snapshot}
               </div>
             )}
+            {message.parquetPath && (
+              <div className="mt-1 text-xs text-slate-500 break-all">
+                Pacote Parquet: {message.parquetPath}
+              </div>
+            )}
+            {message.horizonIdReport && (
+              <HorizonIdReportBanner report={message.horizonIdReport} />
+            )}
+            {message.curationReport &&
+              (message.curationReport.updated > 0 ||
+                message.curationReport.reapplied > 0 ||
+                message.curationReport.aliases_resolved > 0) && (
+                <div className="mt-1.5 text-xs text-emerald-800">
+                  Curadoria reconciliada:{' '}
+                  {message.curationReport.updated > 0
+                    ? `${message.curationReport.updated} atualizada(s) pelo relatório`
+                    : null}
+                  {message.curationReport.updated > 0 && message.curationReport.reapplied > 0
+                    ? ', '
+                    : null}
+                  {message.curationReport.reapplied > 0
+                    ? `${message.curationReport.reapplied} reaplicada(s) localmente`
+                    : null}
+                  {message.curationReport.aliases_resolved > 0
+                    ? ` (${message.curationReport.aliases_resolved} alias resolvido)`
+                    : null}
+                  .
+                </div>
+              )}
           </div>
         )}
       </div>

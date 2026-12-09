@@ -38,6 +38,36 @@ describe('MergeModal', () => {
     fireEvent.click(screen.getByText('Confirmar Fusão'));
     expect(onMerge).toHaveBeenCalledWith([7, 8], { name: 'Grupo' });
   });
+
+  it('SEP-046: exige motivo da fusão quando requireReason está ativo e envia reason no callback', () => {
+    const onMerge = vi.fn();
+    render(
+      <MergeModal
+        entityName="researchers"
+        resolverField="name"
+        selectedIds={[10, 20]}
+        requireReason={true}
+        onMerge={onMerge}
+        onCancel={() => {}}
+      />
+    );
+    const confirmBtn = screen.getByRole('button', { name: /confirmar fusão/i });
+    const nameInput = screen.getByPlaceholderText(/digite o nome final/i);
+    const reasonInput = screen.getByLabelText(/motivo da fusão/i);
+
+    fireEvent.change(nameInput, { target: { value: 'Prof. Ada' } });
+    expect(confirmBtn.disabled).toBe(true);
+
+    fireEvent.change(reasonInput, { target: { value: 'Cadastro duplicado no SigPesq' } });
+    expect(confirmBtn.disabled).toBe(false);
+
+    fireEvent.click(confirmBtn);
+    expect(onMerge).toHaveBeenCalledWith(
+      [10, 20],
+      { name: 'Prof. Ada' },
+      'Cadastro duplicado no SigPesq'
+    );
+  });
 });
 
 describe('EntityTable — oferta de fusão', () => {

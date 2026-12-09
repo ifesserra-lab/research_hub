@@ -3,12 +3,14 @@ pub mod ai_chatbot;
 pub mod auth;
 pub mod commands;
 pub mod crud;
+pub mod curation_domain;
 pub mod egressos_dados_domain;
 pub mod egressos_domain;
 pub mod export;
 pub mod import;
 pub mod json_io;
 pub mod listagens_cota;
+pub mod parquet_export;
 pub mod parquet_io;
 pub mod db;
 pub mod error;
@@ -110,9 +112,13 @@ pub fn run() {
             commands::delete_entity,
             commands::hv2_list_entities,
             commands::hv2_get_entity,
+            commands::hv2_get_by_horizon_id,
             commands::hv2_create_entity,
             commands::hv2_update_entity,
             commands::hv2_delete_entity,
+            commands::hv2_list_curation_operations,
+            commands::hv2_undo_curation_operation,
+            commands::hv2_relational_options,
             commands::import_canonical_zip,
             commands::export_canonical_zip,
             commands::import_horizon_v2_zip,

@@ -16,6 +16,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/007_custom_dashboard_charts.sql"),
     include_str!("../migrations/008_ai_chat_messages.sql"),
     include_str!("../migrations/009_listagens_cota.sql"),
+    include_str!("../migrations/010_horizon_v2_horizon_id.sql"),
+    include_str!("../migrations/011_horizon_curation_operations.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -137,8 +139,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 44,
-            "esperado 44 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota)"
+            count, 45,
+            "esperado 45 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations)"
         );
     }
 
@@ -147,7 +149,7 @@ mod tests {
     fn listagens_cota_schema_has_no_birth_columns() {
         let conn = open_in_memory().unwrap();
         let uv: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(uv, 9);
+        assert!(uv >= 9);
         for t in ["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"] {
             let cols = table_columns(&conn, t);
             assert!(!cols.is_empty(), "tabela ausente: {t}");
@@ -234,10 +236,12 @@ mod tests {
                 );
             }
         }
-        assert_eq!(table_columns(&conn, "hv2_researchers").len(), 22);
+        assert_eq!(table_columns(&conn, "hv2_researchers").len(), 23);
         assert!(table_columns(&conn, "hv2_researchers").iter().any(|c| c == "linkedin_url"));
-        assert_eq!(table_columns(&conn, "hv2_students").len(), 22);
+        assert!(table_columns(&conn, "hv2_researchers").iter().any(|c| c == "horizon_id"));
+        assert_eq!(table_columns(&conn, "hv2_students").len(), 23);
         assert!(table_columns(&conn, "hv2_students").iter().any(|c| c == "linkedin_url"));
+        assert!(table_columns(&conn, "hv2_students").iter().any(|c| c == "horizon_id"));
     }
 
     /// SEP-037 T002: o domínio Egressos-Dados tem tabelas próprias (`egressos_dados_files` e
@@ -581,5 +585,137 @@ mod tests {
         let exported: Vec<&str> = registry::exported().map(|e| e.route).collect();
         assert_eq!(exported.len(), 15);
         assert!(!exported.contains(&"admins"));
+    }
+
+    /// SEP-044 T002: migração 010 adiciona `horizon_id TEXT` e índice em todas
+    /// as 15 tabelas `hv2_*`, mantendo tabelas legadas sem `horizon_id`.
+    #[test]
+    fn migration_010_adds_horizon_id_column_and_index_to_all_hv2_tables() {
+        let conn = open_in_memory().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert!(version >= 10, "user_version esperado >= 10, obtido {version}");
+
+        for def in registry::HORIZON_V2_ENTITIES {
+            let cols = table_columns(&conn, def.table);
+            assert!(
+                cols.iter().any(|c| c == "horizon_id"),
+                "{}: coluna horizon_id ausente",
+                def.table
+            );
+            let idx_name = format!("idx_{}_horizon_id", def.table);
+            let idx_exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [&idx_name],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(idx_exists, 1, "{}: índice {idx_name} ausente", def.table);
+        }
+
+        // Tabelas legadas não devem ser alteradas pela migração 010.
+        for legacy in registry::ENTITIES {
+            let cols = table_columns(&conn, legacy.table);
+            assert!(
+                !cols.iter().any(|c| c == "horizon_id"),
+                "tabela legada {} não deveria receber horizon_id",
+                legacy.table
+            );
+        }
+    }
+
+    /// SEP-044 T002: migração 010 atualiza automaticamente bancos existentes na versão 9
+    /// sem perder os registros já carregados.
+    #[test]
+    fn migration_010_upgrades_existing_v9_database_without_data_loss() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        for (i, sql) in MIGRATIONS.iter().take(9).enumerate() {
+            conn.execute_batch(sql).unwrap();
+            conn.pragma_update(None, "user_version", i as i64 + 1).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name) VALUES (7, 'Campus Serra')",
+            [],
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let (name, hid): (String, Option<String>) = conn
+            .query_row(
+                "SELECT name, horizon_id FROM hv2_campuses WHERE id = 7",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(name, "Campus Serra");
+        assert_eq!(hid, None);
+    }
+
+    /// SEP-045 T002: migração 011 cria `hv2_curation_operations`, índices e constraints CHECK
+    /// em `op` e `status`, atualizando bancos da versão 10 sem perda de dados.
+    #[test]
+    fn migration_011_creates_hv2_curation_operations_with_constraints_and_indexes() {
+        let conn = open_in_memory().unwrap();
+        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert!(version >= 11, "user_version esperado >= 11, obtido {version}");
+
+        let cols = table_columns(&conn, "hv2_curation_operations");
+        for expected in [
+            "op_id",
+            "op",
+            "entity_type",
+            "horizon_id",
+            "target_route",
+            "field",
+            "old_value",
+            "new_value",
+            "old_raw_value",
+            "merged_horizon_ids_json",
+            "reason",
+            "author",
+            "created_at",
+            "status",
+            "updated_at",
+        ] {
+            assert!(
+                cols.iter().any(|c| c == expected),
+                "hv2_curation_operations: coluna '{expected}' ausente"
+            );
+        }
+
+        for idx in [
+            "idx_hv2_curation_ops_status",
+            "idx_hv2_curation_ops_entity_hid",
+            "idx_hv2_curation_ops_created_at",
+        ] {
+            let exists: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(exists, 1, "índice {idx} ausente");
+        }
+
+        // CHECK constraints em `op` e `status`
+        assert!(conn
+            .execute(
+                "INSERT INTO hv2_curation_operations \
+                 (op_id, op, entity_type, horizon_id, target_route, field, reason, author, created_at, status, updated_at) \
+                 VALUES ('op-bad', 'delete_all', 'person', 'person:1', 'researchers', 'name', 'motivo', 'admin', '2026-12-09T00:00:00Z', 'pending', '2026-12-09T00:00:00Z')",
+                [],
+            )
+            .is_err());
+        assert!(conn
+            .execute(
+                "INSERT INTO hv2_curation_operations \
+                 (op_id, op, entity_type, horizon_id, target_route, field, reason, author, created_at, status, updated_at) \
+                 VALUES ('op-bad-status', 'set_field', 'person', 'person:1', 'researchers', 'name', 'motivo', 'admin', '2026-12-09T00:00:00Z', 'unknown', '2026-12-09T00:00:00Z')",
+                [],
+            )
+            .is_err());
     }
 }

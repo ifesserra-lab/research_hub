@@ -55,6 +55,14 @@ const PERSON_COLUMNS: &[&str] = &[
     "role_evidence", "was_student", "was_staff", "campus",
 ];
 
+const HV2_PERSON_COLUMNS: &[&str] = &[
+    "id", "name", "identification_id", "birthday", "cnpq_url", "google_scholar_url",
+    "resume", "citation_names", "linkedin_url", "initiatives", "research_groups",
+    "knowledge_areas", "academic_education", "articles", "advisorships",
+    "classification", "classification_confidence", "classification_note",
+    "role_evidence", "was_student", "was_staff", "campus", "horizon_id",
+];
+
 pub const ENTITIES: &[EntityDef] = &[
     EntityDef {
         route: "admins",
@@ -289,19 +297,19 @@ pub fn listagens_cota_tables() -> impl Iterator<Item = &'static str> {
     LISTAGENS_COTA_ENTITIES.iter().map(|e| e.table)
 }
 
-/// SEP-039: Isolated entity catalog (`hv2_*` SQLite tables) for the new Horizon tab.
+/// SEP-039 / SEP-044: Isolated entity catalog (`hv2_*` SQLite tables) for the new Horizon tab.
 pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
         route: "researchers",
         table: "hv2_researchers",
-        columns: PERSON_COLUMNS,
+        columns: HV2_PERSON_COLUMNS,
         search_column: Some("name"),
         exported: true,
     },
     EntityDef {
         route: "students",
         table: "hv2_students",
-        columns: PERSON_COLUMNS,
+        columns: HV2_PERSON_COLUMNS,
         search_column: Some("name"),
         exported: true,
     },
@@ -310,7 +318,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         table: "hv2_articles",
         columns: &[
             "id", "title", "doi", "year", "type", "journal_conference", "volume",
-            "pages", "campus",
+            "pages", "campus", "horizon_id",
         ],
         search_column: Some("title"),
         exported: true,
@@ -321,7 +329,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         columns: &[
             "id", "name", "description", "short_name", "organization_id", "campus_id",
             "cnpq_url", "site", "organization", "campus", "knowledge_areas", "members",
-            "leaders",
+            "leaders", "horizon_id",
         ],
         search_column: Some("name"),
         exported: true,
@@ -334,7 +342,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
             "initiative_type_id", "initiative_type", "organization_id", "organization",
             "parent_id", "team", "demandante", "campus", "research_group",
             "knowledge_areas", "enrichment", "external_partner",
-            "external_research_group",
+            "external_research_group", "horizon_id",
         ],
         search_column: Some("name"),
         exported: true,
@@ -344,7 +352,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         table: "hv2_advisorships",
         columns: &[
             "id", "name", "status", "description", "start_date", "end_date", "campus",
-            "advisorships", "team",
+            "advisorships", "team", "horizon_id",
         ],
         search_column: Some("name"),
         exported: true,
@@ -352,7 +360,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
         route: "awards",
         table: "hv2_awards",
-        columns: &["id", "researcher_id", "title", "year", "campus"],
+        columns: &["id", "researcher_id", "title", "year", "campus", "horizon_id"],
         search_column: Some("title"),
         exported: true,
     },
@@ -361,6 +369,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         table: "hv2_campuses",
         columns: &[
             "id", "name", "description", "short_name", "organization_id", "parent_id",
+            "horizon_id",
         ],
         search_column: Some("name"),
         exported: true,
@@ -368,14 +377,14 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
         route: "organizations",
         table: "hv2_organizations",
-        columns: &["id", "name", "description", "short_name", "campus"],
+        columns: &["id", "name", "description", "short_name", "campus", "horizon_id"],
         search_column: Some("name"),
         exported: true,
     },
     EntityDef {
         route: "fellowships",
         table: "hv2_fellowships",
-        columns: &["id", "name", "description", "value", "campus"],
+        columns: &["id", "name", "description", "value", "campus", "horizon_id"],
         search_column: Some("name"),
         exported: true,
     },
@@ -384,7 +393,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         table: "hv2_proficiencies",
         columns: &[
             "id", "researcher_id", "language_id", "comprehension", "speaking",
-            "reading", "writing", "campus",
+            "reading", "writing", "campus", "horizon_id",
         ],
         search_column: None,
         exported: true,
@@ -396,7 +405,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
             "id", "researcher_id", "organization_id", "institution", "institution_name",
             "institution_acronym", "institution_country", "period", "start_year",
             "end_year", "bond", "classification", "work_regime", "role_function",
-            "activity_type", "current", "campus",
+            "activity_type", "current", "campus", "horizon_id",
         ],
         search_column: Some("institution_name"),
         exported: true,
@@ -404,14 +413,14 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
     EntityDef {
         route: "knowledge_areas",
         table: "hv2_knowledge_areas",
-        columns: &["id", "name", "campus"],
+        columns: &["id", "name", "campus", "horizon_id"],
         search_column: Some("name"),
         exported: true,
     },
     EntityDef {
         route: "languages",
         table: "hv2_languages",
-        columns: &["id", "name", "campus"],
+        columns: &["id", "name", "campus", "horizon_id"],
         search_column: Some("name"),
         exported: true,
     },
@@ -420,7 +429,7 @@ pub const HORIZON_V2_ENTITIES: &[EntityDef] = &[
         table: "hv2_research_productions",
         columns: &[
             "id", "title", "year", "production_type_id", "publisher", "isbn", "edition",
-            "book_title", "pages", "version", "platform", "link", "campus",
+            "book_title", "pages", "version", "platform", "link", "campus", "horizon_id",
         ],
         search_column: Some("title"),
         exported: true,
@@ -546,6 +555,32 @@ pub fn references_to(route: &str) -> impl Iterator<Item = &'static Reference> + 
 impl EntityDef {
     pub fn has_column(&self, name: &str) -> bool {
         self.columns.contains(&name)
+    }
+
+    /// True for Horizon v2 entities that persist the stable `horizon_id` column (SEP-044).
+    pub fn has_horizon_id(&self) -> bool {
+        self.has_column("horizon_id")
+    }
+
+    /// Canonical `entity_type` used in `horizon_ids_canonical.json` for this entity (SEP-044).
+    pub fn horizon_entity_type(&self) -> Option<&'static str> {
+        match self.table {
+            "hv2_researchers" | "hv2_students" => Some("person"),
+            "hv2_articles" => Some("article"),
+            "hv2_research_groups" => Some("research_group"),
+            "hv2_initiatives" => Some("initiative"),
+            "hv2_advisorships" => Some("advisorship"),
+            "hv2_awards" => Some("award"),
+            "hv2_campuses" => Some("campus"),
+            "hv2_organizations" => Some("organization"),
+            "hv2_fellowships" => Some("fellowship"),
+            "hv2_proficiencies" => Some("proficiency"),
+            "hv2_professional_activities" => Some("professional_activity"),
+            "hv2_knowledge_areas" => Some("knowledge_area"),
+            "hv2_languages" => Some("language"),
+            "hv2_research_productions" => Some("research_production"),
+            _ => None,
+        }
     }
 
     /// Field the merge dialog resolves (SEP-031 FR-003/FR-005): `name` when the
@@ -786,6 +821,9 @@ mod tests {
                 }
             }
             for &expected_col in def.columns {
+                if expected_col == "horizon_id" {
+                    continue;
+                }
                 if !field_cols.contains(expected_col) {
                     problems.push(format!(
                         "{route}: coluna canônica '{expected_col}' ausente em fields"
@@ -814,5 +852,40 @@ mod tests {
         let i = haystack.find(start)? + start.len();
         let rest = &haystack[i..];
         Some(&rest[..rest.find(end)?])
+    }
+
+    /// SEP-044 T003: todas as 15 entidades de `HORIZON_V2_ENTITIES` declaram
+    /// `horizon_id` e mapeiam explicitamente para o `entity_type` de
+    /// `horizon_ids_canonical.json` (incluindo researchers e students → person);
+    /// `ENTITIES` legado não inclui `horizon_id`.
+    #[test]
+    fn horizon_v2_entities_declare_horizon_id_and_entity_type_mapping() {
+        assert_eq!(HORIZON_V2_ENTITIES.len(), 15);
+        for def in HORIZON_V2_ENTITIES {
+            assert!(
+                def.has_horizon_id(),
+                "{}: deve declarar coluna horizon_id",
+                def.table
+            );
+            assert!(
+                def.horizon_entity_type().is_some(),
+                "{}: deve mapear horizon_entity_type()",
+                def.table
+            );
+        }
+        assert_eq!(by_horizon_v2_route("researchers").unwrap().horizon_entity_type(), Some("person"));
+        assert_eq!(by_horizon_v2_route("students").unwrap().horizon_entity_type(), Some("person"));
+        assert_eq!(by_horizon_v2_route("campuses").unwrap().horizon_entity_type(), Some("campus"));
+        assert_eq!(by_horizon_v2_route("groups").unwrap().horizon_entity_type(), Some("research_group"));
+        assert_eq!(by_horizon_v2_route("initiatives").unwrap().horizon_entity_type(), Some("initiative"));
+        assert_eq!(by_horizon_v2_route("research_productions").unwrap().horizon_entity_type(), Some("research_production"));
+
+        for legacy in ENTITIES {
+            assert!(
+                !legacy.has_horizon_id(),
+                "entidade legada {} não deve declarar horizon_id",
+                legacy.table
+            );
+        }
     }
 }

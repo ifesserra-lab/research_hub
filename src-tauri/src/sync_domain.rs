@@ -36,6 +36,9 @@ pub const DEFAULT_EGRESSOS_DADOS_REPO: &str = "ifesserra-lab/egressos-dados";
 pub const DEFAULT_EGRESSOS_DADOS_BRANCH: &str = "main";
 pub const DEFAULT_EGRESSOS_DADOS_PATH: &str = ".";
 
+/// Caminho padrão do arquivo de curadoria do Horizon v2 (`SEP-047` / Issue #7).
+pub const DEFAULT_HORIZON_V2_CURATION_PATH: &str = "data/curation/horizon_curations.json";
+
 /// Representa uma branch existente em um repositório GitHub consultado via API (`SEP-038`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RemoteBranchInfo {
@@ -276,7 +279,7 @@ pub fn validate_branch(branch: &str) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Caminho não vazio, sem `..`, `.zip` para o Horizon e `.json` para o SRC (data-model.md).
+/// Caminho não vazio, sem `..`, `.zip` para o Horizon legado e `.json` para o Horizon v2 e SRC (data-model.md).
 pub fn validate_path(project: &str, path: &str) -> Result<(), AppError> {
     if path.trim().is_empty() {
         return Err(AppError::SyncConfig(
@@ -288,11 +291,14 @@ pub fn validate_path(project: &str, path: &str) -> Result<(), AppError> {
             "Caminho não pode conter '..'.".into(),
         ));
     }
-    if (project == "horizon" || project == "horizon_v2")
-        && !path.to_ascii_lowercase().ends_with(".zip")
-    {
+    if project == "horizon" && !path.to_ascii_lowercase().ends_with(".zip") {
         return Err(AppError::SyncConfig(
             "O export do Horizon é o zip canônico: o caminho deve terminar em '.zip'.".into(),
+        ));
+    }
+    if project == "horizon_v2" && !path.to_ascii_lowercase().ends_with(".json") {
+        return Err(AppError::SyncConfig(
+            "O envio do Horizon é o arquivo de curadoria JSON (ex.: 'data/curation/horizon_curations.json'): o caminho deve terminar em '.json'.".into(),
         ));
     }
     if project == "src" && !path.to_ascii_lowercase().ends_with(".json") {
@@ -735,7 +741,14 @@ pub fn git_blob_sha(bytes: &[u8]) -> String {
 pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> ProjectSyncConfig {
     if let Some(cfg) = file.project(project) {
         if !cfg.repo.trim().is_empty() {
-            return cfg.clone();
+            let mut resolved = cfg.clone();
+            if project == "horizon_v2"
+                && (resolved.path.trim().is_empty()
+                    || resolved.path.trim().to_ascii_lowercase().ends_with(".zip"))
+            {
+                resolved.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+            }
+            return resolved;
         }
     }
     if project == "egressos_dados" {
@@ -748,7 +761,13 @@ pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> Project
             )),
         };
     }
-    file.project(project).cloned().unwrap_or_default()
+    let mut cfg = file.project(project).cloned().unwrap_or_default();
+    if project == "horizon_v2"
+        && (cfg.path.trim().is_empty() || cfg.path.trim().to_ascii_lowercase().ends_with(".zip"))
+    {
+        cfg.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+    }
+    cfg
 }
 
 /// Monta a visão de um projeto a partir do arquivo carregado. Projeto sem
@@ -1361,21 +1380,52 @@ mod tests {
         assert!(PROJECTS.contains(&"horizon_v2"));
         assert!(ensure_known_project("horizon_v2").is_ok());
         assert!(check_upload_allowed("horizon_v2").is_ok());
-        assert!(validate_path("horizon_v2", "exports/exports_canonical.zip").is_ok());
+        assert!(validate_path("horizon_v2", DEFAULT_HORIZON_V2_CURATION_PATH).is_ok());
         assert_eq!(
-            validate_path("horizon_v2", "exports/dados.json").unwrap_err().kind(),
+            validate_path("horizon_v2", "exports/exports_canonical.zip")
+                .unwrap_err()
+                .kind(),
             "sync_config"
         );
+        // Horizon legado continua exigindo .zip
+        assert!(validate_path("horizon", "exports/exports_canonical.zip").is_ok());
+
+        // Caminho vazio ou .zip legado em horizon_v2 migra automaticamente para data/curation/horizon_curations.json
+        let mut legacy_file = SyncConfigFile::default();
+        legacy_file.projects.insert(
+            "horizon_v2".into(),
+            ProjectSyncConfig {
+                repo: "ifesserra-lab/horizon_etl".into(),
+                branch: "main".into(),
+                path: "data/exports/exports_canonical.zip".into(),
+                last_source_url: None,
+            },
+        );
+        let migrated = effective_project_config("horizon_v2", &legacy_file);
+        assert_eq!(migrated.path, DEFAULT_HORIZON_V2_CURATION_PATH);
+
+        let empty_default = effective_project_config("horizon_v2", &SyncConfigFile::default());
+        assert_eq!(empty_default.path, DEFAULT_HORIZON_V2_CURATION_PATH);
 
         let d = dir();
         set_project_config(d.path(), "horizon", "legacy/repo", "main", "legacy.zip").unwrap();
-        set_project_config(d.path(), "horizon_v2", "v2/repo", "develop", "exports_canonical.zip")
-            .unwrap();
+        set_project_config(
+            d.path(),
+            "horizon_v2",
+            "v2/repo",
+            "develop",
+            DEFAULT_HORIZON_V2_CURATION_PATH,
+        )
+        .unwrap();
 
         let loaded = load_config(d.path()).unwrap();
         assert_eq!(loaded.project("horizon").unwrap().repo, "legacy/repo");
         assert_eq!(loaded.project("horizon_v2").unwrap().repo, "v2/repo");
         assert_eq!(loaded.project("horizon_v2").unwrap().branch, "develop");
+        assert_eq!(
+            loaded.project("horizon_v2").unwrap().path,
+            DEFAULT_HORIZON_V2_CURATION_PATH
+        );
     }
 }
 
