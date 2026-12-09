@@ -48,9 +48,11 @@ export default function CurationOperationsPage() {
   }, [statusFilter, loadOperations]);
 
   async function handleUndo(op) {
-    const ok = window.confirm(
-      `Desfazer a operação pendente em "${op.field}" (${op.horizon_id}) e restaurar o valor anterior?`,
-    );
+    const confirmText =
+      op.op === 'merge'
+        ? `Cancelar a operação de fusão pendente (mantendo ${op.keep_horizon_id || op.horizon_id})? A fusão não será enviada ao ETL; os registros locais absorvidos só reaparecerão ao reimportar o ZIP.`
+        : `Desfazer a operação pendente em "${op.field}" (${op.horizon_id}) e restaurar o valor anterior?`;
+    const ok = window.confirm(confirmText);
     if (!ok) return;
     setBusyOpId(op.op_id);
     setError(null);
@@ -147,18 +149,40 @@ export default function CurationOperationsPage() {
                       </code>
                     </td>
                     <td className="px-4 py-3 align-top font-mono text-slate-800">
-                      <span className="text-[10px] uppercase bg-slate-100 px-1.5 py-0.5 rounded mr-1">
+                      <span
+                        className={`text-[10px] uppercase px-1.5 py-0.5 rounded mr-1 ${
+                          op.op === 'merge'
+                            ? 'bg-purple-100 text-purple-900 font-semibold'
+                            : 'bg-slate-100 text-slate-800'
+                        }`}
+                      >
                         {op.op}
                       </span>
-                      {op.field || '—'}
+                      {op.op === 'merge' ? 'fusão de duplicatas' : op.field || '—'}
                     </td>
                     <td className="px-4 py-3 align-top">
-                      <div className="text-slate-500 line-through break-all">
-                        {op.old_value ?? '∅'}
-                      </div>
-                      <div className="font-medium text-slate-900 break-all">
-                        {op.new_value ?? '∅'}
-                      </div>
+                      {op.op === 'merge' ? (
+                        <div className="space-y-1">
+                          <div className="text-slate-800 font-medium break-all">
+                            Mantido: <code className="font-mono text-[11px]">{op.keep_horizon_id || op.horizon_id}</code>
+                          </div>
+                          <div className="text-slate-600 break-all">
+                            Absorvidos:{' '}
+                            <code className="font-mono text-[11px]">
+                              {(op.merged_horizon_ids || []).join(', ') || '—'}
+                            </code>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="text-slate-500 line-through break-all">
+                            {op.old_value ?? '∅'}
+                          </div>
+                          <div className="font-medium text-slate-900 break-all">
+                            {op.new_value ?? '∅'}
+                          </div>
+                        </>
+                      )}
                     </td>
                     <td className="px-4 py-3 align-top text-slate-700 max-w-xs">
                       {op.reason}

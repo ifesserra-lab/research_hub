@@ -1119,4 +1119,22 @@ describe('SEP-045 Horizon v2 curation operations routing', () => {
     await apiFetch('/horizon-v2/curation/relational-options?target=campuses');
     expect(invoke).toHaveBeenCalledWith('hv2_relational_options', { target: 'campuses' });
   });
+
+  it('SEP-046: forwards reason in POST /horizon-v2/merge/:entity to hv2_merge_entities', async () => {
+    invoke.mockResolvedValueOnce({ id: 10, name: 'Ada' });
+    await apiFetch('/horizon-v2/merge/researchers', {
+      method: 'POST',
+      body: JSON.stringify({
+        source_ids: [10, 20],
+        resolved_data: { name: 'Ada' },
+        reason: 'Duplicata SigPesq',
+      }),
+    });
+    expect(invoke).toHaveBeenCalledWith('hv2_merge_entities', {
+      entity: 'researchers',
+      sourceIds: [10, 20],
+      resolvedData: { name: 'Ada' },
+      reason: 'Duplicata SigPesq',
+    });
+  });
 });

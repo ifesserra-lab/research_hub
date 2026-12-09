@@ -1689,10 +1689,18 @@ pub fn hv2_merge_entities(
     entity: String,
     source_ids: Vec<i64>,
     resolved_data: crud::Record,
+    reason: Option<String>,
 ) -> Result<crud::Record, AppError> {
-    state.require_session()?;
+    let session = state.require_session()?;
     let mut conn = state.etl_connection()?;
-    crate::special::hv2_merge(&mut conn, &entity, &source_ids, &resolved_data)
+    crate::curation_domain::apply_merge_with_curation(
+        &mut conn,
+        &entity,
+        &source_ids,
+        &resolved_data,
+        reason.as_deref().unwrap_or(""),
+        &session.username,
+    )
 }
 
 #[tauri::command(async)]

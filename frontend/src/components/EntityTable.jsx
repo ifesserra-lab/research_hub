@@ -3,7 +3,7 @@ import MergeModal from './MergeModal';
 import LinkModal from './LinkModal';
 import ProjectStatusBadge from './ProjectStatusBadge';
 
-export default function EntityTable({ entities, entityName, columns, fields = [], sortCol, sortOrder, onSort, onEdit, onDelete, onMerge, onLink }) {
+export default function EntityTable({ entities, entityName, columns, fields = [], sortCol, sortOrder, onSort, onEdit, onDelete, onMerge, onLink, requireMergeReason = false }) {
   const [selectedIds, setSelectedIds] = useState([]);
   const [showMerge, setShowMerge] = useState(false);
   // SEP-031 FR-005: sem coluna de nome ou título não há fusão a oferecer.
@@ -72,7 +72,8 @@ export default function EntityTable({ entities, entityName, columns, fields = []
           entityName={entityName || 'entidades'}
           resolverField={resolverField}
           selectedIds={selectedIds}
-          onMerge={(ids, data) => { onMerge(ids, data); setShowMerge(false); setSelectedIds([]); }}
+          requireReason={requireMergeReason}
+          onMerge={(ids, data, reason) => { onMerge(ids, data, reason); setShowMerge(false); setSelectedIds([]); }}
           onCancel={() => setShowMerge(false)}
         />
       )}

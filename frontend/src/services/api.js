@@ -379,10 +379,17 @@ const ROUTES = [
   [/^\/horizon-v2\/export$/, 'POST', () =>
     invoke('export_horizon_v2_zip')],
 
-  [/^\/horizon-v2\/merge\/([^/?]+)$/, 'POST', (m, b) =>
-    invoke('hv2_merge_entities', {
-      entity: m[1], sourceIds: b.source_ids, resolvedData: b.resolved_data,
-    })],
+  [/^\/horizon-v2\/merge\/([^/?]+)$/, 'POST', (m, b) => {
+    const args = {
+      entity: m[1],
+      sourceIds: b.source_ids,
+      resolvedData: b.resolved_data,
+    };
+    if (b && Object.prototype.hasOwnProperty.call(b, 'reason')) {
+      args.reason = b.reason;
+    }
+    return invoke('hv2_merge_entities', args);
+  }],
 
   [/^\/horizon-v2\/link$/, 'POST', (_m, b) =>
     invoke('hv2_link_entities', {

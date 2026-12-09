@@ -22,6 +22,10 @@ pub struct CurationOperation {
     pub field: Option<String>,
     pub old_value: Option<String>,
     pub new_value: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_horizon_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merged_horizon_ids: Option<Vec<String>>,
     pub reason: String,
     pub author: String,
     pub created_at: String,
@@ -33,6 +37,9 @@ pub struct CurationOperation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_source_value: Option<String>,
 }
+
+/// Entity types accepted by `horizon_etl` (spec 046) for `merge` operations (SEP-046).
+pub const MERGEABLE_ENTITY_TYPES: &[&str] = &["person", "organization", "research_group"];
 
 #[derive(serde::Serialize, Clone, Debug, Default, PartialEq, Eq)]
 pub struct CurationStatusCounts {
@@ -466,6 +473,133 @@ pub fn apply_set_field_edit(
     crud::hv2_get(conn, route, id)
 }
 
+/// Merge duplicate Horizon v2 records locally (`special::hv2_merge`) and record a
+/// `merge` operation in `hv2_curation_operations` using `keep_horizon_id` and
+/// `merged_horizon_ids` (SEP-046 / Issue #6). Never touches
+/// `horizon_ids_canonical.json` or `horizon_id_aliases_canonical.json`.
+pub fn apply_merge_with_curation(
+    conn: &mut Connection,
+    route: &str,
+    source_ids: &[i64],
+    resolved: &Record,
+    reason: &str,
+    author: &str,
+) -> Result<Record, AppError> {
+    let def = registry::by_horizon_v2_route(route)?;
+    let entity_type = def.horizon_entity_type().ok_or_else(|| {
+        AppError::Validation(format!(
+            "Entidade '{route}' não suporta curadoria por horizon_id."
+        ))
+    })?;
+
+    if !MERGEABLE_ENTITY_TYPES.contains(&entity_type) {
+        return Err(AppError::Validation(format!(
+            "Fusão com curadoria é permitida apenas para person, organization e research_group (recebido: '{entity_type}')."
+        )));
+    }
+
+    let reason_trimmed = reason.trim();
+    if reason_trimmed.is_empty() {
+        return Err(AppError::Validation(
+            "O motivo da fusão (reason) é obrigatório.".into(),
+        ));
+    }
+
+    if source_ids.len() < 2 {
+        return Err(AppError::Validation(
+            "Selecione pelo menos dois registros para fundir.".into(),
+        ));
+    }
+    let distinct: std::collections::HashSet<i64> = source_ids.iter().copied().collect();
+    if distinct.len() != source_ids.len() {
+        return Err(AppError::Validation(
+            "A fusão recebeu o mesmo registro mais de uma vez; nada foi alterado.".into(),
+        ));
+    }
+
+    // Validate horizon_id on keep record and every absorbed record BEFORE mutating anything.
+    let (&keep_id, dup_ids) = source_ids.split_first().expect("len >= 2");
+    let keep_rec = crud::hv2_get(conn, route, keep_id)?;
+    let keep_horizon_id = keep_rec
+        .get("horizon_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::Validation(format!(
+                "O registro mantido (#{keep_id}) não possui horizon_id associado."
+            ))
+        })?
+        .to_string();
+
+    let mut merged_horizon_ids: Vec<String> = Vec::with_capacity(dup_ids.len());
+    let mut seen_hids = std::collections::HashSet::new();
+    for &dup_id in dup_ids {
+        let dup_rec = crud::hv2_get(conn, route, dup_id)?;
+        let dup_hid = dup_rec
+            .get("horizon_id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                AppError::Validation(format!(
+                    "O registro absorvido (#{dup_id}) não possui horizon_id associado."
+                ))
+            })?
+            .to_string();
+
+        if dup_hid == keep_horizon_id {
+            return Err(AppError::Validation(format!(
+                "O registro mantido e um registro absorvido possuem o mesmo horizon_id ('{keep_horizon_id}')."
+            )));
+        }
+        if seen_hids.insert(dup_hid.clone()) {
+            merged_horizon_ids.push(dup_hid);
+        }
+    }
+
+    if merged_horizon_ids.is_empty() {
+        return Err(AppError::Validation(
+            "É necessário ao menos um registro absorvido com horizon_id distinto.".into(),
+        ));
+    }
+
+    let merged_json = serde_json::to_string(&merged_horizon_ids)
+        .map_err(|e| AppError::Internal(format!("falha ao serializar merged_horizon_ids: {e}")))?;
+
+    // Apply the local merge on hv2_* tables (so curator immediately sees the unified result).
+    let merged_record = crate::special::hv2_merge(conn, route, source_ids, resolved)?;
+
+    // Record the merge curation operation in hv2_curation_operations.
+    let op_id = new_uuid_v4(conn)?;
+    let now = now_utc_iso8601(conn)?;
+    let author_clean = author.trim();
+    let author_value = if author_clean.is_empty() {
+        "local"
+    } else {
+        author_clean
+    };
+
+    conn.execute(
+        "INSERT INTO hv2_curation_operations \
+         (op_id, op, entity_type, horizon_id, target_route, merged_horizon_ids_json, \
+          reason, author, created_at, status, updated_at) \
+         VALUES (?1, 'merge', ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?8)",
+        params![
+            op_id,
+            entity_type,
+            keep_horizon_id,
+            route,
+            merged_json,
+            reason_trimmed,
+            author_value,
+            now,
+        ],
+    )?;
+
+    Ok(merged_record)
+}
+
 /// List curation operations (most recent first), optionally filtered by status,
 /// along with exact status counts (FR-009).
 pub fn list_operations(
@@ -496,7 +630,8 @@ pub fn list_operations(
     let (sql, bind): (String, Vec<SqlValue>) = if let Some(st) = filter {
         (
             "SELECT op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
-                    reason, author, created_at, status, report_outcome, report_reason, report_source_value \
+                    merged_horizon_ids_json, reason, author, created_at, status, \
+                    report_outcome, report_reason, report_source_value \
              FROM hv2_curation_operations WHERE status = ?1 \
              ORDER BY created_at DESC, rowid DESC"
                 .to_string(),
@@ -505,7 +640,8 @@ pub fn list_operations(
     } else {
         (
             "SELECT op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, \
-                    reason, author, created_at, status, report_outcome, report_reason, report_source_value \
+                    merged_horizon_ids_json, reason, author, created_at, status, \
+                    report_outcome, report_reason, report_source_value \
              FROM hv2_curation_operations \
              ORDER BY created_at DESC, rowid DESC"
                 .to_string(),
@@ -516,22 +652,35 @@ pub fn list_operations(
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt
         .query_map(rusqlite::params_from_iter(bind), |r| {
+            let op: String = r.get(1)?;
+            let horizon_id: String = r.get(3)?;
+            let merged_json: Option<String> = r.get(8)?;
+            let merged_horizon_ids = merged_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<Vec<String>>(s).ok());
+            let keep_horizon_id = if op == "merge" {
+                Some(horizon_id.clone())
+            } else {
+                None
+            };
             Ok(CurationOperation {
                 op_id: r.get(0)?,
-                op: r.get(1)?,
+                op,
                 entity_type: r.get(2)?,
-                horizon_id: r.get(3)?,
+                horizon_id,
                 target_route: r.get(4)?,
                 field: r.get(5)?,
                 old_value: r.get(6)?,
                 new_value: r.get(7)?,
-                reason: r.get(8)?,
-                author: r.get(9)?,
-                created_at: r.get(10)?,
-                status: r.get(11)?,
-                report_outcome: r.get(12)?,
-                report_reason: r.get(13)?,
-                report_source_value: r.get(14)?,
+                keep_horizon_id,
+                merged_horizon_ids,
+                reason: r.get(9)?,
+                author: r.get(10)?,
+                created_at: r.get(11)?,
+                status: r.get(12)?,
+                report_outcome: r.get(13)?,
+                report_reason: r.get(14)?,
+                report_source_value: r.get(15)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -572,22 +721,22 @@ pub fn undo_pending_operation(conn: &mut Connection, op_id: &str) -> Result<(), 
             "Apenas operações pendentes podem ser desfeitas (status atual: '{status}')."
         )));
     }
-    if op != "set_field" {
-        return Err(AppError::Validation(format!(
-            "Desfazer ainda não é suportado para operações do tipo '{op}'."
-        )));
-    }
-
-    if let Some(col) = field {
-        let def = registry::by_horizon_v2_route(&target_route)?;
-        if def.has_column(&col) && col != "id" && col != "horizon_id" {
-            let restore_val = old_raw_value.or(old_value);
-            let sql = format!(
-                "UPDATE {} SET {} = ?1 WHERE horizon_id = ?2",
-                def.table, col
-            );
-            tx.execute(&sql, params![restore_val, horizon_id])?;
+    if op == "set_field" {
+        if let Some(col) = field {
+            let def = registry::by_horizon_v2_route(&target_route)?;
+            if def.has_column(&col) && col != "id" && col != "horizon_id" {
+                let restore_val = old_raw_value.or(old_value);
+                let sql = format!(
+                    "UPDATE {} SET {} = ?1 WHERE horizon_id = ?2",
+                    def.table, col
+                );
+                tx.execute(&sql, params![restore_val, horizon_id])?;
+            }
         }
+    } else if op != "merge" {
+        return Err(AppError::Validation(format!(
+            "Desfazer não é suportado para operações do tipo '{op}'."
+        )));
     }
 
     tx.execute(
@@ -873,5 +1022,118 @@ mod tests {
             undo_pending_operation(&mut conn, &pending_id),
             Err(AppError::NotFound)
         ));
+    }
+
+    /// SEP-046 T002 / T009 / T011: fusão de duplicatas grava operação `merge` com
+    /// `keep_horizon_id` e `merged_horizon_ids`, valida pré-condições (entidade permitida,
+    /// motivo obrigatório, `horizon_id` em todos os participantes), preserva
+    /// `horizon_ids_canonical.json` / aliases intactos e permite cancelar `merge` `pending`.
+    #[test]
+    fn apply_merge_with_curation_records_validates_and_cancels_pending_merge() {
+        let mut conn = db::open_in_memory().unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (1, 'Ada A', 'person:lattes:A')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (2, 'Ada B', 'person:lattes:B')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (3, 'Ada C', 'person:lattes:C')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_researchers (id, name, horizon_id) VALUES (4, 'Sem ID', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra A', 'campus:a')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (2, 'Serra B', 'campus:b')",
+            [],
+        )
+        .unwrap();
+
+        // Entidade não permitida (`campus`) deve falhar sem alterar hv2_campuses
+        assert!(matches!(
+            apply_merge_with_curation(
+                &mut conn,
+                "campuses",
+                &[1, 2],
+                &rec(json!({"name": "Serra"})),
+                "Duplicado",
+                "curador1",
+            ),
+            Err(AppError::Validation(_))
+        ));
+        assert!(crud::hv2_get(&conn, "campuses", 2).is_ok());
+
+        // Motivo vazio deve falhar sem alterar hv2_researchers
+        assert!(matches!(
+            apply_merge_with_curation(
+                &mut conn,
+                "researchers",
+                &[1, 2],
+                &rec(json!({"name": "Ada Final"})),
+                "   ",
+                "curador1",
+            ),
+            Err(AppError::Validation(_))
+        ));
+        assert!(crud::hv2_get(&conn, "researchers", 2).is_ok());
+
+        // Duplicado sem horizon_id deve falhar sem alterar hv2_researchers
+        assert!(matches!(
+            apply_merge_with_curation(
+                &mut conn,
+                "researchers",
+                &[1, 4],
+                &rec(json!({"name": "Ada Final"})),
+                "Duplicado",
+                "curador1",
+            ),
+            Err(AppError::Validation(_))
+        ));
+        assert!(crud::hv2_get(&conn, "researchers", 4).is_ok());
+
+        // Fusão tripla válida: mantém 1 (A), absorve 2 (B) e 3 (C)
+        let merged = apply_merge_with_curation(
+            &mut conn,
+            "researchers",
+            &[1, 2, 3],
+            &rec(json!({"name": "Ada Lovelace"})),
+            "Mesmo pesquisador em 3 cadastros",
+            "curador1",
+        )
+        .unwrap();
+        assert_eq!(merged["name"], json!("Ada Lovelace"));
+        assert!(matches!(crud::hv2_get(&conn, "researchers", 2), Err(AppError::NotFound)));
+        assert!(matches!(crud::hv2_get(&conn, "researchers", 3), Err(AppError::NotFound)));
+
+        let ops = list_operations(&conn, Some("pending")).unwrap();
+        assert_eq!(ops.items.len(), 1);
+        let op = &ops.items[0];
+        assert_eq!(op.op, "merge");
+        assert_eq!(op.entity_type, "person");
+        assert_eq!(op.keep_horizon_id.as_deref(), Some("person:lattes:A"));
+        assert_eq!(
+            op.merged_horizon_ids.as_deref(),
+            Some(&["person:lattes:B".to_string(), "person:lattes:C".to_string()][..])
+        );
+        assert_eq!(op.reason, "Mesmo pesquisador em 3 cadastros");
+        assert_eq!(op.author, "curador1");
+        assert_eq!(op.status, "pending");
+
+        // Cancelar operação `merge` `pending` remove da fila
+        undo_pending_operation(&mut conn, &op.op_id).unwrap();
+        assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
     }
 }

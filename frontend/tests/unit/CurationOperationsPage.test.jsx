@@ -98,4 +98,48 @@ describe('CurationOperationsPage (SEP-045 / Issue #5)', () => {
       });
     });
   });
+
+  it('SEP-046: renders merge operations with keep/merged horizon_ids and warns about ZIP reimport on cancel', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        items: [
+          {
+            op_id: 'op-merge-1',
+            op: 'merge',
+            entity_type: 'person',
+            horizon_id: 'person:lattes:A',
+            keep_horizon_id: 'person:lattes:A',
+            merged_horizon_ids: ['person:lattes:B', 'person:lattes:C'],
+            target_route: 'researchers',
+            field: null,
+            old_value: null,
+            new_value: null,
+            reason: 'Duplicatas no SigPesq',
+            author: 'admin@admin.com',
+            created_at: '2026-12-09T15:00:00Z',
+            status: 'pending',
+          },
+        ],
+        counts: { total: 1, pending: 1, sent: 0, applied: 0, conflict: 0 },
+      })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        items: [],
+        counts: { total: 0, pending: 0, sent: 0, applied: 0, conflict: 0 },
+      });
+
+    render(<CurationOperationsPage />);
+
+    expect(await screen.findByText(/person:lattes:B, person:lattes:C/)).toBeTruthy();
+    expect(screen.getByText('Duplicatas no SigPesq')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /desfazer/i }));
+    expect(window.confirm).toHaveBeenCalledWith(expect.stringMatching(/reimportar o ZIP/i));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/horizon-v2/curation/operations/op-merge-1', {
+        method: 'DELETE',
+      });
+    });
+  });
 });

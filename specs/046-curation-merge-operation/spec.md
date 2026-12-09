@@ -5,6 +5,13 @@
 **Status**: Draft  
 **Input**: User description: "Curadoria como fonte de verdade (3/5) [Issue #6]: Ao fundir registros duplicados na aba Horizon, gravar uma operação merge na tabela de curadoria contendo op_id, entity_type, keep_horizon_id (registro que permanece), merged_horizon_ids (lista dos registros absorvidos), reason, author, created_at e status. Continuar aplicando a fusão na base local para o curador visualizar o resultado, sem alterar horizon_ids_canonical.json nem horizon_id_aliases_canonical.json (a criação de aliases fica sob responsabilidade do horizon_etl)."
 
+## Clarifications
+
+### Session 2026-12-09
+
+- Q: Na tela de Operações de Curadoria, como deve funcionar o cancelamento/desfazer de uma operação `merge` que ainda está `pending` (antes de ser enviada ao GitHub)? (FR-006) → A: Permitir cancelar/remover a operação `merge` `pending` da fila de curadoria (evitando o envio ao ETL), exibindo aviso claro de que os registros locais só reaparecem ao reimportar o ZIP.
+- Q: Quais entidades da aba Horizon devem permitir registrar operações `merge` na tabela de curadoria? (FR-001) → A: Permitir `merge` na aba Horizon v2 apenas para `person` (Pesquisadores/Estudantes), `organization` e `research_group` (alinhado à spec 046 do `horizon_etl`).
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Gravar operação `merge` com `horizon_id` ao fundir duplicatas na aba Horizon (Priority: P1)
@@ -68,9 +75,9 @@ Na tela de **Operações de Curadoria** da aba Horizon (criada na Issue #5), o c
 - **FR-001**: Ao executar uma fusão de registros duplicados na aba Horizon, o sistema DEVE continuar aplicando a fusão na base local (absorvendo os registros duplicados no registro mantido para visualização imediata do curador) e, de forma atômica, gravar uma operação `merge` no histórico local de curadoria.
 - **FR-002**: Cada operação `merge` gravada DEVE conter: `op_id` (UUID v4 único), `op = "merge"`, `entity_type` (sempre o `entity_type` canônico do `horizon_etl`, como `"person"`, `"organization"`, `"research_group"`), `keep_horizon_id` (o `horizon_id` do registro mantido), `merged_horizon_ids` (lista não vazia e sem duplicatas dos `horizon_id` absorvidos), `reason` (motivo livre obrigatório), `author` (usuário local autenticado na sessão), `created_at` (UTC ISO 8601 com sufixo `Z`) e `status` inicial `"pending"`.
 - **FR-003**: A interface de fusão na aba Horizon DEVE exigir o preenchimento do motivo (`reason`, não vazio após remoção de espaços) antes de confirmar a fusão, bloqueando o envio sem motivo com mensagem clara ao curador.
-- **FR-004**: O sistema DEVE validar antes de executar a fusão local que: (a) `reason` não está vazio, (b) existe ao menos um registro absorvido, (c) o registro mantido e todos os registros absorvidos possuem `horizon_id` não vazio, e (d) `keep_horizon_id` não aparece em `merged_horizon_ids`. Qualquer violação DEVE abortar a fusão sem modificar a base local nem gravar operação.
+- **FR-004**: O sistema DEVE validar antes de executar a fusão local que: (a) o `entity_type` da entidade pertence à lista aceita pelo `horizon_etl` para fusão (`person`, `organization` ou `research_group`), (b) `reason` não está vazio, (c) existe ao menos um registro absorvido, (d) o registro mantido e todos os registros absorvidos possuem `horizon_id` não vazio, e (e) `keep_horizon_id` não aparece em `merged_horizon_ids`. Qualquer violação DEVE abortar a fusão sem modificar a base local nem gravar operação.
 - **FR-005**: A fusão de duplicados NÃO DEVE alterar `horizon_ids_canonical.json` nem `horizon_id_aliases_canonical.json` (a criação de aliases permanece responsabilidade exclusiva do `horizon_etl`).
-- **FR-006**: A listagem de operações de curadoria e a tela **Operações de Curadoria** na aba Horizon DEVEM exibir operações `merge` junto com operações `set_field`, apresentando claramente `keep_horizon_id` e a lista `merged_horizon_ids`, além de incluí-las nos filtros e contadores por status.
+- **FR-006**: A listagem de operações de curadoria e a tela **Operações de Curadoria** na aba Horizon DEVEM exibir operações `merge` junto com operações `set_field`, apresentando claramente `keep_horizon_id` e a lista `merged_horizon_ids`, incluí-las nos filtros e contadores por status, e permitir cancelar/remover operações `merge` com status `pending` da fila (com aviso claro na confirmação de que os registros locais absorvidos só reaparecerão ao reimportar o ZIP). Operações `merge` já enviadas ou processadas (`status != pending`) NÃO podem ser canceladas.
 - **FR-007**: O fluxo de fusão na aba Horizon legado e nos demais programas do aplicativo NÃO DEVE ser alterado.
 
 ### Key Entities *(include if feature involves data)*
@@ -88,6 +95,5 @@ Na tela de **Operações de Curadoria** da aba Horizon (criada na Issue #5), o c
 
 ## Assumptions
 
-- O escopo desta entrega (3/5 — Issue #6) cobre o registro e exibição das operações `merge` na aba **Horizon v2** reutilizando a tabela local de operações de curadoria criada na Issue #5.
-- A validação restritiva da lista de entidades aceitas pelo ETL para envio (`merge` apenas em `person`, `organization` e `research_group`) e a geração do arquivo `data/curation/horizon_curations.json` serão consolidadas na Issue #7 (embora a tela de fusão possa orientar ou já validar caso decidido no `/speckit-clarify`).
+- O escopo desta entrega (3/5 — Issue #6) cobre o registro, cancelamento `pending` e exibição das operações `merge` na aba **Horizon v2** (restrito a `person`, `organization` e `research_group`, conforme spec 046 do `horizon_etl`), reutilizando a tabela local de operações de curadoria criada na Issue #5.
 - A criação oficial de aliases (`horizon_id_aliases_canonical.json`) ocorre exclusivamente no `horizon_etl` quando o arquivo de curadoria for processado.

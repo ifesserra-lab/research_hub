@@ -126,11 +126,15 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
     }
   };
 
-  const handleMerge = async (ids, resolvedData) => {
+  const handleMerge = async (ids, resolvedData, reason) => {
     try {
+      const payload = { source_ids: ids, resolved_data: resolvedData };
+      if (apiPrefix === '/horizon-v2' && reason !== undefined) {
+        payload.reason = reason;
+      }
       await apiFetch(`${apiPrefix}/merge/${entity}`, {
         method: 'POST',
-        body: JSON.stringify({ source_ids: ids, resolved_data: resolvedData }),
+        body: JSON.stringify(payload),
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
       loadData();
@@ -244,6 +248,7 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
         onDelete={handleDelete} 
         onMerge={handleMerge}
         onLink={handleLink}
+        requireMergeReason={apiPrefix === '/horizon-v2'}
       />
 
       <div className="flex justify-between items-center mt-4 text-sm text-slate-600">
