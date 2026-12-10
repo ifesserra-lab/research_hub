@@ -7,9 +7,10 @@ const WORKFLOW_PATH = path.resolve(__dirname, '../../../.github/workflows/releas
 describe('Release workflow (.github/workflows/release.yml) — Issue #15', () => {
   const raw = fs.readFileSync(WORKFLOW_PATH, 'utf8');
 
-  it('uses explicit macos-14 runner (not macos-latest) with universal-apple-darwin and app,dmg bundles', () => {
+  it('uses explicit macos-15 runner (not retired macos-14 or macos-latest) with universal-apple-darwin and app,dmg bundles', () => {
     expect(raw).not.toMatch(/"platform":\s*"macos-latest"/);
-    expect(raw).toMatch(/"platform":\s*"macos-14"/);
+    expect(raw).not.toMatch(/"platform":\s*"macos-14"/);
+    expect(raw).toMatch(/"platform":\s*"macos-15"/);
     expect(raw).toMatch(/"target":\s*"universal-apple-darwin"/);
     expect(raw).toMatch(/"rust_targets":\s*"aarch64-apple-darwin,x86_64-apple-darwin"/);
     expect(raw).toMatch(/"bundles":\s*"app,dmg"/);
