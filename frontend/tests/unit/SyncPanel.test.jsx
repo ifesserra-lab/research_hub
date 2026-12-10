@@ -810,6 +810,48 @@ describe('SyncPanel (Egressos - US4)', () => {
     expect(summary.textContent).toMatch(/3 reaplicada\(s\) localmente/i);
     expect(summary.textContent).toMatch(/1 alias resolvido/i);
   });
+
+  it('SEP-052: renders skipped invalid pending operations warning after partial curation upload', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: 'ifesserra-lab/horizon_etl',
+        branch: 'main',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: null,
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        commit_sha: 'abc1234567',
+        html_url: 'https://github.com/ifesserra-lab/horizon_etl/commit/abc1234567',
+        replaced: false,
+        branch: 'update/horizon_v2-20261210-103000',
+        created_branch: true,
+        sent_operations: 2,
+        skipped_operations: [
+          {
+            op_id: 'op-bad',
+            summary: 'person.resume (person:lattes:1)',
+            reason: 'Campo fora da lista aceita pelo horizon_etl (spec 046).',
+          },
+        ],
+      })
+      .mockResolvedValueOnce([]);
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon_v2');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /enviar para o github/i }));
+
+    const skippedBox = await screen.findByTestId('skipped-curation-ops');
+    expect(skippedBox.textContent).toMatch(/person\.resume \(person:lattes:1\)/);
+    expect(skippedBox.textContent).toMatch(/spec 046/i);
+    const link = skippedBox.querySelector('a[href="/horizon/curadoria"]');
+    expect(link).toBeTruthy();
+  });
 });
 
 

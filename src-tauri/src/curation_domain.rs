@@ -38,6 +38,14 @@ pub struct CurationOperation {
     pub report_source_value: Option<String>,
 }
 
+/// Pending curation operation skipped during upload validation (SEP-052 / Issue #12).
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct SkippedCurationOperation {
+    pub op_id: String,
+    pub summary: String,
+    pub reason: String,
+}
+
 /// Entity types accepted by `horizon_etl` (spec 046) for `merge` operations (SEP-046).
 pub const MERGEABLE_ENTITY_TYPES: &[&str] = &["person", "organization", "research_group"];
 
@@ -421,10 +429,20 @@ pub fn apply_set_field_edit(
         return Ok(current);
     }
 
-    // Issue #14 / FR-005 (Clarification Q1): `advisorship` is not yet accepted by
-    // horizon_etl (spec 046 / TD-067). Apply the edit locally only without
-    // requiring `reason` and without recording an invalid operation.
-    if entity_type == "advisorship" {
+    // Issue #12 / FR-001 & FR-002: separate fields accepted by horizon_etl (spec 046)
+    // from local-only fields. `advisorship` is never accepted by horizon_etl.
+    let etl_changes: Vec<&PendingChange> = if entity_type == "advisorship" {
+        Vec::new()
+    } else {
+        changes
+            .iter()
+            .filter(|c| etl_accepts_set_field(entity_type, c.field))
+            .collect()
+    };
+
+    // If no ETL-accepted field changed (or record is `advisorship`), update local `hv2_*`
+    // only, without requiring `reason` or `horizon_id` and without creating curation ops.
+    if etl_changes.is_empty() {
         let assignments: Vec<String> = changes
             .iter()
             .enumerate()
@@ -450,16 +468,7 @@ pub fn apply_set_field_edit(
         return crud::hv2_get(conn, route, id);
     }
 
-    // Spec 046: only fields accepted by horizon_etl may become operations;
-    // otherwise the op would block the GitHub submission later.
-    if let Some(c) = changes.iter().find(|c| !etl_accepts_set_field(entity_type, c.field)) {
-        return Err(AppError::Validation(format!(
-            "O campo '{}' não pode ser corrigido pela curadoria (não é aceito pelo horizon_etl).",
-            c.field
-        )));
-    }
-
-    // FR-003: reason is mandatory whenever at least one field changed.
+    // FR-003: reason is mandatory whenever at least one ETL-accepted field changed.
     let reason_trimmed = reason.trim();
     if reason_trimmed.is_empty() {
         return Err(AppError::Validation(
@@ -485,7 +494,7 @@ pub fn apply_set_field_edit(
     let now = now_utc_iso8601(conn)?;
     let tx = conn.transaction()?;
 
-    // 1) Update local hv2_* row with the new raw values.
+    // 1) Update local hv2_* row with ALL changed columns (ETL-accepted and local-only).
     let assignments: Vec<String> = changes
         .iter()
         .enumerate()
@@ -509,8 +518,8 @@ pub fn apply_set_field_edit(
         rusqlite::params_from_iter(sql_vals),
     )?;
 
-    // 2) Record or consolidate pending set_field operations.
-    for change in &changes {
+    // 2) Record or consolidate pending set_field operations ONLY for ETL-accepted fields.
+    for change in &etl_changes {
         let existing: Option<(String, Option<String>)> = tx
             .query_row(
                 "SELECT op_id, old_value FROM hv2_curation_operations \
@@ -827,27 +836,29 @@ pub fn undo_pending_operation(conn: &mut Connection, op_id: &str) -> Result<(), 
         return Err(AppError::NotFound);
     };
 
-    if status != "pending" {
+    if status != "pending" && status != "invalid" {
         return Err(AppError::Validation(format!(
-            "Apenas operações pendentes podem ser desfeitas (status atual: '{status}')."
+            "Apenas operações pendentes ou inválidas podem ser removidas (status atual: '{status}')."
         )));
     }
-    if op == "set_field" {
-        if let Some(col) = field {
-            let def = registry::by_horizon_v2_route(&target_route)?;
-            if def.has_column(&col) && col != "id" && col != "horizon_id" {
-                let restore_val = old_raw_value.or(old_value);
-                let sql = format!(
-                    "UPDATE {} SET {} = ?1 WHERE horizon_id = ?2",
-                    def.table, col
-                );
-                tx.execute(&sql, params![restore_val, horizon_id])?;
+    if status == "pending" {
+        if op == "set_field" {
+            if let Some(col) = field {
+                let def = registry::by_horizon_v2_route(&target_route)?;
+                if def.has_column(&col) && col != "id" && col != "horizon_id" {
+                    let restore_val = old_raw_value.or(old_value);
+                    let sql = format!(
+                        "UPDATE {} SET {} = ?1 WHERE horizon_id = ?2",
+                        def.table, col
+                    );
+                    tx.execute(&sql, params![restore_val, horizon_id])?;
+                }
             }
+        } else if op != "merge" {
+            return Err(AppError::Validation(format!(
+                "Desfazer não é suportado para operações do tipo '{op}'."
+            )));
         }
-    } else if op != "merge" {
-        return Err(AppError::Validation(format!(
-            "Desfazer não é suportado para operações do tipo '{op}'."
-        )));
     }
 
     tx.execute(
@@ -1332,6 +1343,45 @@ fn public_operation_json(op: &CurationOperation) -> Json {
     }
 }
 
+/// Human-readable summary of a curation operation for skipped-operation warnings.
+fn format_operation_summary(op: &CurationOperation) -> String {
+    if op.op == "merge" {
+        let keep = op
+            .keep_horizon_id
+            .as_deref()
+            .unwrap_or(op.horizon_id.as_str());
+        format!("merge {} ({keep})", op.entity_type)
+    } else {
+        let field = op.field.as_deref().unwrap_or("?");
+        format!("{}.{} ({})", op.entity_type, field, op.horizon_id)
+    }
+}
+
+/// Validate **only** `pending` operations against spec 046 + LGPD (SEP-052 / Issue #12),
+/// partitioning them into `(valid_pending, skipped_invalid)`. Historical operations
+/// (`sent`, `applied`, `already_matched`, `conflict`, `invalid`, `missing_record`, `superseded`)
+/// are never re-validated and never block uploads.
+pub fn partition_pending_operations_for_upload(
+    local_ops: &[CurationOperation],
+) -> (Vec<CurationOperation>, Vec<SkippedCurationOperation>) {
+    let mut valid = Vec::new();
+    let mut skipped = Vec::new();
+    for op in local_ops {
+        if op.status != "pending" {
+            continue;
+        }
+        match validate_operation_for_etl(op) {
+            Ok(()) => valid.push(op.clone()),
+            Err(err) => skipped.push(SkippedCurationOperation {
+                op_id: op.op_id.clone(),
+                summary: format_operation_summary(op),
+                reason: err.to_string(),
+            }),
+        }
+    }
+    (valid, skipped)
+}
+
 /// Validate all local operations against spec 046 + LGPD, union with any existing
 /// remote `data/curation/horizon_curations.json` (deduplicated by `op_id`, local wins),
 /// sort deterministically by `(created_at ASC, op_id ASC)`, and serialize as
@@ -1788,7 +1838,7 @@ mod tests {
     /// Campos fora da allowlist do horizon_etl (spec 046) ou valores vazios não
     /// podem virar operação: falham na edição, não no envio ao GitHub.
     #[test]
-    fn apply_set_field_edit_rejects_unsupported_fields_and_empty_values() {
+    fn apply_set_field_edit_rejects_empty_etl_values_and_saves_non_etl_locally() {
         let mut conn = db::open_in_memory().unwrap();
         seed_basic(&conn);
         conn.execute(
@@ -1797,30 +1847,20 @@ mod tests {
         )
         .unwrap();
 
-        // Limpar `classification` (campo fora da allowlist) é rejeitado.
-        let err = apply_set_field_edit(
-            &mut conn,
-            "researchers",
-            10,
-            &rec(json!({"classification": ""})),
-            "Motivo",
-            "curador1",
-        )
-        .unwrap_err();
-        assert!(matches!(err, AppError::Validation(ref m) if m.contains("classification")));
-
-        // Alterar `classification` para outro valor também.
-        assert!(apply_set_field_edit(
+        // Alterar `classification` (campo fora da allowlist) salva apenas localmente sem gerar operação.
+        let updated_local = apply_set_field_edit(
             &mut conn,
             "researchers",
             10,
             &rec(json!({"classification": "tecnico"})),
-            "Motivo",
+            "",
             "curador1",
         )
-        .is_err());
+        .unwrap();
+        assert_eq!(updated_local["classification"], json!("tecnico"));
+        assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
 
-        // Esvaziar um campo aceito (`name`) é rejeitado.
+        // Esvaziar um campo aceito (`name`) continua rejeitado.
         let err_empty = apply_set_field_edit(
             &mut conn,
             "researchers",
@@ -1832,18 +1872,18 @@ mod tests {
         .unwrap_err();
         assert!(matches!(err_empty, AppError::Validation(_)));
 
-        // Nada foi gravado e a linha local ficou intacta (rollback).
+        // Nada foi gravado e `name` ficou intacto.
         assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
         let row = crud::hv2_get(&conn, "researchers", 10).unwrap();
-        assert_eq!(row["classification"], json!("docente"));
+        assert_eq!(row["classification"], json!("tecnico"));
         assert_eq!(row["name"], json!("João Silva"));
 
-        // Payload ecoando `classification` sem mudança continua aceito.
+        // Payload misto (campo fora da allowlist sem mudança + `name` aceito) grava apenas `name`.
         apply_set_field_edit(
             &mut conn,
             "researchers",
             10,
-            &rec(json!({"classification": "docente", "name": "João da Silva"})),
+            &rec(json!({"classification": "tecnico", "name": "João da Silva"})),
             "Nome completo",
             "curador1",
         )
@@ -2692,5 +2732,123 @@ mod tests {
         assert_eq!(updated_adv["status"], json!("Concluded"));
         let ops_after = list_operations(&conn, None).unwrap();
         assert_eq!(ops_after.items.len(), 1);
+    }
+
+    /// SEP-052 T003: edição isolada de campo não aceito (`person.resume`) atualiza a base local
+    /// sem exigir `reason` e sem gravar operação; edição mista (`campus` + `resume`) grava apenas `campus`.
+    #[test]
+    fn apply_set_field_edit_non_etl_field_updates_locally_and_mixed_records_only_etl_op() {
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+
+        // 1) Somente `resume` (não aceito pelo horizon_etl) sem reason
+        let updated_resume = apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"resume": "Pesquisador em IA aplicada"})),
+            "",
+            "curador1",
+        )
+        .unwrap();
+        assert_eq!(updated_resume["resume"], json!("Pesquisador em IA aplicada"));
+        assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
+
+        // 2) Misto: `campus` (aceito) + `resume` (não aceito) com reason
+        let updated_mixed = apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"campus": "campus:vitoria", "resume": "Novo resumo local"})),
+            "Lotado em Vitória",
+            "curador1",
+        )
+        .unwrap();
+        assert_eq!(updated_mixed["resume"], json!("Novo resumo local"));
+        let ops = list_operations(&conn, None).unwrap();
+        assert_eq!(ops.items.len(), 1);
+        assert_eq!(ops.items[0].field.as_deref(), Some("campus"));
+        assert_eq!(ops.items[0].new_value.as_deref(), Some("campus:vitoria"));
+    }
+
+    /// SEP-052 T007: `partition_pending_operations_for_upload` valida exclusivamente operações
+    /// `pending`, separando válidas de inválidas (spec 046 / LGPD) e ignorando históricas.
+    #[test]
+    fn partition_pending_operations_for_upload_isolates_invalid_and_ignores_historical() {
+        let make = |op_id: &str, field: &str, new_val: &str, reason: &str, status: &str| {
+            CurationOperation {
+                op_id: op_id.into(),
+                op: "set_field".into(),
+                entity_type: "person".into(),
+                horizon_id: "person:lattes:1".into(),
+                target_route: "researchers".into(),
+                field: Some(field.into()),
+                old_value: Some("old".into()),
+                new_value: Some(new_val.into()),
+                keep_horizon_id: None,
+                merged_horizon_ids: None,
+                reason: reason.into(),
+                author: "admin".into(),
+                created_at: "2026-12-10T10:00:00Z".into(),
+                status: status.into(),
+                report_outcome: None,
+                report_reason: None,
+                report_source_value: None,
+            }
+        };
+
+        let ops = vec![
+            make("p-ok-1", "name", "Ada Lovelace", "Nome completo", "pending"),
+            make("p-ok-2", "campus", "campus:serra", "Lotação", "pending"),
+            make("p-bad-field", "resume", "Texto", "Motivo", "pending"),
+            make("p-bad-lgpd", "name", "Ada", "CPF 123.456.789-01", "pending"),
+            make("h-sent", "resume", "Texto", "Histórica sent", "sent"),
+            make("h-applied", "resume", "Texto", "Histórica applied", "applied"),
+            make("h-invalid", "resume", "Texto", "Histórica invalid", "invalid"),
+        ];
+
+        let (valid, skipped) = partition_pending_operations_for_upload(&ops);
+        assert_eq!(valid.len(), 2);
+        assert_eq!(valid[0].op_id, "p-ok-1");
+        assert_eq!(valid[1].op_id, "p-ok-2");
+
+        assert_eq!(skipped.len(), 2);
+        assert_eq!(skipped[0].op_id, "p-bad-field");
+        assert!(skipped[0].summary.contains("person.resume"));
+        assert_eq!(skipped[1].op_id, "p-bad-lgpd");
+        assert!(skipped[1].reason.contains("LGPD"));
+    }
+
+    /// SEP-052 T013: `undo_pending_operation` permite descartar operações `invalid`
+    /// removendo apenas o registro da fila local sem alterar `hv2_*`, enquanto `sent` continua bloqueado.
+    #[test]
+    fn undo_pending_operation_discards_invalid_without_modifying_hv2_table() {
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+
+        conn.execute_batch(
+            "INSERT INTO hv2_curation_operations
+             (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, old_raw_value, reason, author, created_at, status, updated_at)
+             VALUES
+             ('op-inv-1', 'set_field', 'person', 'person:lattes:0059221043399777', 'researchers', 'name', 'João Silva', 'Outro', 'João Original', 'Rejeitada', 'admin', '2026-12-10T10:00:00Z', 'invalid', '2026-12-10T10:00:00Z'),
+             ('op-sent-1', 'set_field', 'person', 'person:lattes:0059221043399777', 'researchers', 'name', 'João Silva', 'Outro', NULL, 'Enviada', 'admin', '2026-12-10T10:01:00Z', 'sent', '2026-12-10T10:01:00Z');",
+        )
+        .unwrap();
+
+        undo_pending_operation(&mut conn, "op-inv-1").unwrap();
+
+        let ops = list_operations(&conn, None).unwrap();
+        assert_eq!(ops.items.len(), 1);
+        assert_eq!(ops.items[0].op_id, "op-sent-1");
+
+        // hv2_researchers não foi revertida para 'João Original'
+        let row = crud::hv2_get(&conn, "researchers", 10).unwrap();
+        assert_eq!(row["name"], json!("João Silva"));
+
+        // `sent` continua rejeitada
+        assert!(matches!(
+            undo_pending_operation(&mut conn, "op-sent-1"),
+            Err(AppError::Validation(_))
+        ));
     }
 }

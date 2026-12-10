@@ -2138,9 +2138,11 @@ async fn horizon_v2_curation_upload_unions_remote_creates_branch_and_marks_sent(
         .find(|r| r.url.path().ends_with("/git/blobs"))
         .expect("requisição de blob esperada");
     let blob_body: serde_json::Value = serde_json::from_slice(&blob_req.body).unwrap();
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(blob_body["content"].as_str().unwrap())
-        .unwrap();
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        blob_body["content"].as_str().unwrap(),
+    )
+    .unwrap();
     let uploaded: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
     assert_eq!(uploaded["format_version"], serde_json::json!(1));
     let arr = uploaded["operations"].as_array().unwrap();
@@ -2395,6 +2397,156 @@ async fn horizon_dual_export_publishes_canonical_and_parquet_in_same_commit_and_
         research_hub_lib::error::AppError::TooLarge { limit_bytes: 10 }
     ));
     assert!(small_server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn upload_horizon_v2_curation_sends_valid_pending_and_skips_invalid_and_historical() {
+    let server = MockServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+
+    research_hub_lib::sync_domain::set_project_config(
+        data.path(),
+        "horizon_v2",
+        "ifesserra-lab/horizon_etl",
+        "main",
+        "data/curation/horizon_curations.json",
+    )
+    .unwrap();
+
+    let mut conn = research_hub_lib::db::open_in_memory().unwrap();
+    // 2 pending válidas, 1 pending inválida (person.resume), 1 histórica invalid
+    conn.execute_batch(
+        "INSERT INTO hv2_curation_operations
+         (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, reason, author, created_at, status, updated_at)
+         VALUES
+         ('op-valid-1', 'set_field', 'person', 'person:lattes:1', 'researchers', 'name', 'Ada', 'Ada Lovelace', 'Nome Lattes', 'admin', '2026-12-10T10:00:00Z', 'pending', '2026-12-10T10:00:00Z'),
+         ('op-valid-2', 'set_field', 'person', 'person:lattes:2', 'researchers', 'campus', 'campus:serra', 'campus:vitoria', 'Transferência', 'admin', '2026-12-10T10:01:00Z', 'pending', '2026-12-10T10:01:00Z'),
+         ('op-bad-pending', 'set_field', 'person', 'person:lattes:3', 'researchers', 'resume', 'A', 'B', 'Legado inválido', 'admin', '2026-12-10T10:02:00Z', 'pending', '2026-12-10T10:02:00Z'),
+         ('op-hist-invalid', 'set_field', 'person', 'person:lattes:4', 'researchers', 'resume', 'C', 'D', 'Já rejeitada', 'admin', '2026-12-09T10:00:00Z', 'invalid', '2026-12-09T10:00:00Z');",
+    )
+    .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/contents/data/curation/horizon_curations.json"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/ref/heads/update/curation-partial"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/blobs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "blob-sha"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/ref/heads/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"object": {"sha": "main-sha"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/trees"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "tree-sha"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/commits"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "commit-sha", "html_url": "https://github.com/ifesserra-lab/horizon_etl/commit/commit-sha"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/horizon_etl/git/refs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"ref": "refs/heads/update/curation-partial"})))
+        .mount(&server)
+        .await;
+
+    let client = GitHubClient::new(&server.uri(), Some("ghp_test_token".into()));
+    let branch_opts = research_hub_lib::sync_domain::UploadBranchOptions {
+        create_new_branch: true,
+        base_branch: Some("main".into()),
+        new_branch: Some("update/curation-partial".into()),
+        target_branch: None,
+    };
+
+    let res = research_hub_lib::sync_github::upload_horizon_v2_curation_with_options(
+        &mut conn,
+        data.path(),
+        false,
+        &branch_opts,
+        &client,
+        &|_| {},
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.sent_operations, Some(2));
+    assert_eq!(res.skipped_operations.len(), 1);
+    assert_eq!(res.skipped_operations[0].op_id, "op-bad-pending");
+
+    let ops = research_hub_lib::curation_domain::list_operations(&conn, None).unwrap();
+    assert_eq!(ops.counts.sent, 2);
+    assert_eq!(ops.counts.pending, 1);
+    assert_eq!(ops.counts.invalid, 1);
+
+    let requests = server.received_requests().await.unwrap();
+    let blob_req = requests.iter().find(|r| r.url.path().ends_with("/git/blobs")).unwrap();
+    let blob_body: serde_json::Value = serde_json::from_slice(&blob_req.body).unwrap();
+    let decoded = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        blob_body["content"].as_str().unwrap(),
+    )
+    .unwrap();
+    let uploaded: serde_json::Value = serde_json::from_slice(&decoded).unwrap();
+    let arr = uploaded["operations"].as_array().unwrap();
+    assert_eq!(arr.len(), 2);
+    assert_eq!(arr[0]["op_id"], serde_json::json!("op-valid-1"));
+    assert_eq!(arr[1]["op_id"], serde_json::json!("op-valid-2"));
+}
+
+#[tokio::test]
+async fn upload_horizon_v2_curation_all_pending_invalid_fails_without_http() {
+    let server = MockServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    research_hub_lib::sync_domain::set_project_config(
+        data.path(),
+        "horizon_v2",
+        "ifesserra-lab/horizon_etl",
+        "main",
+        "data/curation/horizon_curations.json",
+    )
+    .unwrap();
+
+    let mut conn = research_hub_lib::db::open_in_memory().unwrap();
+    conn.execute(
+        "INSERT INTO hv2_curation_operations
+         (op_id, op, entity_type, horizon_id, target_route, field, old_value, new_value, reason, author, created_at, status, updated_at)
+         VALUES ('op-only-bad', 'set_field', 'person', 'person:lattes:3', 'researchers', 'resume', 'A', 'B', 'Inválida', 'admin', '2026-12-10T10:02:00Z', 'pending', '2026-12-10T10:02:00Z')",
+        [],
+    )
+    .unwrap();
+
+    let client = GitHubClient::new(&server.uri(), Some("ghp_test_token".into()));
+    let branch_opts = research_hub_lib::sync_domain::UploadBranchOptions {
+        create_new_branch: true,
+        base_branch: Some("main".into()),
+        new_branch: Some("update/curation-all-bad".into()),
+        target_branch: None,
+    };
+
+    let err = research_hub_lib::sync_github::upload_horizon_v2_curation_with_options(
+        &mut conn,
+        data.path(),
+        false,
+        &branch_opts,
+        &client,
+        &|_| {},
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(err, research_hub_lib::error::AppError::Validation(_)));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 

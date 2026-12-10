@@ -8,6 +8,13 @@ const RELATIONAL_FIELD_TARGETS = {
   organization: { target: 'organizations', label: 'Organização' },
 };
 
+const ETL_ACCEPTED_FIELDS = {
+  person: ['campus', 'name'],
+  research_group: ['campus'],
+  initiative: ['campus', 'status'],
+  organization: ['name'],
+};
+
 const VALID_ENTITY_ROUTES = new Set([
   'researchers',
   'articles',
@@ -72,6 +79,8 @@ export default function EntityForm({
   const isEditing = initialData.id !== undefined && initialData.id !== null;
   const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
   const isAdvisorshipRecord = horizonId.startsWith('advisorship:');
+  const horizonEntityType = horizonId.includes(':') ? horizonId.split(':')[0] : '';
+  const etlAcceptedFields = ETL_ACCEPTED_FIELDS[horizonEntityType] || [];
 
   useEffect(() => {
     if (!showHorizonId || !isEditing) return;
@@ -125,15 +134,15 @@ export default function EntityForm({
         onSubmit(data);
         return;
       }
-      const changed = Object.keys(data).some(
-        (k) => k !== 'id' && k !== 'horizon_id' && data[k] !== initialData[k],
+      const changedEtl = Object.keys(data).some(
+        (k) => etlAcceptedFields.includes(k) && data[k] !== initialData[k],
       );
-      if (changed && !reason.trim()) {
+      if (changedEtl && !reason.trim()) {
         setReasonError('O motivo da correção é obrigatório.');
         return;
       }
       setReasonError('');
-      onSubmit({ ...data, _curation_reason: reason.trim() });
+      onSubmit(changedEtl ? { ...data, _curation_reason: reason.trim() } : data);
       return;
     }
     onSubmit(data);
@@ -170,6 +179,24 @@ export default function EntityForm({
             >
               {copiedHid ? 'Copiado!' : 'Copiar'}
             </button>
+          )}
+        </div>
+      )}
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
+        <div
+          data-testid="horizon-etl-fields-notice"
+          className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+        >
+          {etlAcceptedFields.length > 0 ? (
+            <>
+              Campos sincronizáveis com o <code>horizon_etl</code>:{' '}
+              <span className="font-mono font-semibold">{etlAcceptedFields.join(', ')}</span>.
+              Edições em outros campos atualizam apenas a base local (sem exigir motivo).
+            </>
+          ) : (
+            <>
+              Edições nesta entidade atualizam apenas a base local e não geram operações de curadoria para o <code>horizon_etl</code>.
+            </>
           )}
         </div>
       )}

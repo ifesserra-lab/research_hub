@@ -276,6 +276,43 @@ describe('EntityForm (Horizon v2 & Legacy compatibility)', () => {
       }),
     );
   });
+
+  it('SEP-052: shows ETL syncable fields notice and skips mandatory reason when only non-ETL fields change', () => {
+    const onSubmit = vi.fn();
+    render(
+      <EntityForm
+        fields={[
+          { name: 'name', label: 'Nome', type: 'text' },
+          { name: 'resume', label: 'Resumo', type: 'text' },
+        ]}
+        initialData={{
+          id: 10,
+          horizon_id: 'person:lattes:10',
+          name: 'João Silva',
+          resume: 'Resumo antigo',
+        }}
+        showHorizonId={true}
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />,
+    );
+
+    const notice = screen.getByTestId('horizon-etl-fields-notice');
+    expect(notice.textContent).toMatch(/campus.*name|name.*campus/i);
+
+    // Editar apenas `resume` (não aceito pelo ETL) NÃO exige motivo
+    fireEvent.change(screen.getByDisplayValue('Resumo antigo'), {
+      target: { value: 'Resumo atualizado localmente' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /salvar/i }));
+
+    expect(screen.queryByText(/motivo da correção é obrigatório/i)).toBeNull();
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resume: 'Resumo atualizado localmente',
+      }),
+    );
+  });
 });
 
 describe('EntityPage (apiPrefix and basePath support)', () => {

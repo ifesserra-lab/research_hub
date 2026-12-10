@@ -63,9 +63,11 @@ export default function CurationOperationsPage() {
 
   async function handleUndo(op) {
     const confirmText =
-      op.op === 'merge'
-        ? `Cancelar a operação de fusão pendente (mantendo ${op.keep_horizon_id || op.horizon_id})? A fusão não será enviada ao ETL; os registros locais absorvidos só reaparecerão ao reimportar o ZIP.`
-        : `Desfazer a operação pendente em "${op.field}" (${op.horizon_id}) e restaurar o valor anterior?`;
+      op.status === 'invalid'
+        ? `Descartar localmente a operação inválida (${op.horizon_id})? Ela será removida apenas da fila local.`
+        : op.op === 'merge'
+          ? `Cancelar a operação de fusão pendente (mantendo ${op.keep_horizon_id || op.horizon_id})? A fusão não será enviada ao ETL; os registros locais absorvidos só reaparecerão ao reimportar o ZIP.`
+          : `Desfazer a operação pendente em "${op.field}" (${op.horizon_id}) e restaurar o valor anterior?`;
     const ok = window.confirm(confirmText);
     if (!ok) return;
     setBusyOpId(op.op_id);
@@ -242,6 +244,15 @@ export default function CurationOperationsPage() {
                           className="px-2.5 py-1 rounded border border-rose-300 bg-white text-rose-700 hover:bg-rose-50 font-medium disabled:opacity-50"
                         >
                           {busyOpId === op.op_id ? 'Desfazendo…' : 'Desfazer'}
+                        </button>
+                      ) : op.status === 'invalid' ? (
+                        <button
+                          type="button"
+                          disabled={busyOpId === op.op_id}
+                          onClick={() => handleUndo(op)}
+                          className="px-2.5 py-1 rounded border border-rose-300 bg-white text-rose-700 hover:bg-rose-50 font-medium disabled:opacity-50"
+                        >
+                          {busyOpId === op.op_id ? 'Descartando…' : 'Descartar'}
                         </button>
                       ) : (
                         <span className="text-slate-400">—</span>
