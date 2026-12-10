@@ -71,6 +71,7 @@ export default function EntityForm({
   const [relationalOptions, setRelationalOptions] = useState({});
   const isEditing = initialData.id !== undefined && initialData.id !== null;
   const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
+  const isAdvisorshipRecord = horizonId.startsWith('advisorship:');
 
   useEffect(() => {
     if (!showHorizonId || !isEditing) return;
@@ -119,6 +120,11 @@ export default function EntityForm({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (showHorizonId && isEditing) {
+      if (isAdvisorshipRecord) {
+        setReasonError('');
+        onSubmit(data);
+        return;
+      }
       const changed = Object.keys(data).some(
         (k) => k !== 'id' && k !== 'horizon_id' && data[k] !== initialData[k],
       );
@@ -141,7 +147,7 @@ export default function EntityForm({
       <h3 className="mb-4 text-lg font-semibold text-slate-900">
         {initialData.id ? 'Editar' : 'Criar'}
       </h3>
-      {showHorizonId && isEditing && (
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
         <div
           data-testid="horizon-id-banner"
           className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-sm"
@@ -165,6 +171,14 @@ export default function EntityForm({
               {copiedHid ? 'Copiado!' : 'Copiar'}
             </button>
           )}
+        </div>
+      )}
+      {showHorizonId && isEditing && isAdvisorshipRecord && (
+        <div
+          data-testid="advisorship-local-only-notice"
+          className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          Orientações (<code>advisorship</code>) ainda não são sincronizadas com o Horizon ETL — as alterações serão salvas apenas na base local.
         </div>
       )}
       <div className="space-y-4">
@@ -320,7 +334,7 @@ export default function EntityForm({
           );
         })}
       </div>
-      {showHorizonId && isEditing && (
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
         <div className="mt-5 pt-4 border-t border-slate-200">
           <label
             htmlFor="curation-reason"

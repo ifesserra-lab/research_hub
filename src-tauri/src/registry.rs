@@ -583,6 +583,27 @@ impl EntityDef {
         }
     }
 
+    /// Ordered `entity_type` keys tried in `horizon_ids_canonical.json` for this table (SEP-051 / Issue #14).
+    pub fn horizon_lookup_entity_types(&self) -> &'static [&'static str] {
+        match self.table {
+            "hv2_initiatives" => &["initiative", "advisorship"],
+            "hv2_advisorships" => &["initiative"],
+            "hv2_researchers" | "hv2_students" => &["person"],
+            "hv2_articles" => &["article"],
+            "hv2_research_groups" => &["research_group"],
+            "hv2_awards" => &["award"],
+            "hv2_campuses" => &["campus"],
+            "hv2_organizations" => &["organization"],
+            "hv2_fellowships" => &["fellowship"],
+            "hv2_proficiencies" => &["proficiency"],
+            "hv2_professional_activities" => &["professional_activity"],
+            "hv2_knowledge_areas" => &["knowledge_area"],
+            "hv2_languages" => &["language"],
+            "hv2_research_productions" => &["research_production"],
+            _ => &[],
+        }
+    }
+
     /// Field the merge dialog resolves (SEP-031 FR-003/FR-005): `name` when the
     /// entity has one, `title` otherwise, none when it has neither — and then
     /// merge is not offered.

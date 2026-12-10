@@ -127,6 +127,28 @@ pub fn relational_target_route(field: &str) -> Option<&'static str> {
     }
 }
 
+/// Derive the canonical `entity_type` from a `horizon_id` prefix (e.g.
+/// `"initiative:sigpesq-pj:3521"` → `"initiative"`,
+/// `"advisorship:sigpesq-pt:5016"` → `"advisorship"`). (SEP-051 / Issue #14)
+pub fn entity_type_from_horizon_id(horizon_id: &str) -> Option<&str> {
+    let trimmed = horizon_id.trim();
+    let (prefix, rest) = trimmed.split_once(':')?;
+    if prefix.is_empty() || rest.is_empty() {
+        return None;
+    }
+    Some(prefix)
+}
+
+/// Spec 046: `(entity_type, field)` pairs that horizon_etl accepts in `set_field`.
+pub fn etl_accepts_set_field(entity_type: &str, field: &str) -> bool {
+    matches!(
+        (entity_type, field),
+        ("person" | "research_group" | "initiative", "campus")
+            | ("person" | "organization", "name")
+            | ("initiative", "status")
+    )
+}
+
 fn json_to_optional_string(v: &Json) -> Option<String> {
     match v {
         Json::Null => None,
@@ -307,12 +329,26 @@ pub fn apply_set_field_edit(
     author: &str,
 ) -> Result<Record, AppError> {
     let def = registry::by_horizon_v2_route(route)?;
-    let entity_type = def.horizon_entity_type().ok_or_else(|| {
+    let table_entity_type = def.horizon_entity_type().ok_or_else(|| {
         AppError::Validation(format!("Entidade '{route}' não suporta curadoria por horizon_id."))
     })?;
 
     // Load current record (returns NotFound if missing).
     let current = crud::hv2_get(conn, route, id)?;
+
+    // Determine effective entity_type from the record's horizon_id when available (Issue #14).
+    let horizon_id_opt = current
+        .get("horizon_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let entity_type_owned: String = horizon_id_opt
+        .as_deref()
+        .and_then(entity_type_from_horizon_id)
+        .unwrap_or(table_entity_type)
+        .to_string();
+    let entity_type = entity_type_owned.as_str();
 
     // Determine which editable columns are present in payload and compare against current.
     struct PendingChange {
@@ -385,6 +421,44 @@ pub fn apply_set_field_edit(
         return Ok(current);
     }
 
+    // Issue #14 / FR-005 (Clarification Q1): `advisorship` is not yet accepted by
+    // horizon_etl (spec 046 / TD-067). Apply the edit locally only without
+    // requiring `reason` and without recording an invalid operation.
+    if entity_type == "advisorship" {
+        let assignments: Vec<String> = changes
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{} = ?{}", c.field, i + 1))
+            .collect();
+        let mut sql_vals: Vec<SqlValue> = changes
+            .iter()
+            .map(|c| match &c.new_raw {
+                Some(s) => SqlValue::Text(s.clone()),
+                None => SqlValue::Null,
+            })
+            .collect();
+        sql_vals.push(SqlValue::Integer(id));
+        conn.execute(
+            &format!(
+                "UPDATE {} SET {} WHERE id = ?{}",
+                def.table,
+                assignments.join(", "),
+                sql_vals.len()
+            ),
+            rusqlite::params_from_iter(sql_vals),
+        )?;
+        return crud::hv2_get(conn, route, id);
+    }
+
+    // Spec 046: only fields accepted by horizon_etl may become operations;
+    // otherwise the op would block the GitHub submission later.
+    if let Some(c) = changes.iter().find(|c| !etl_accepts_set_field(entity_type, c.field)) {
+        return Err(AppError::Validation(format!(
+            "O campo '{}' não pode ser corrigido pela curadoria (não é aceito pelo horizon_etl).",
+            c.field
+        )));
+    }
+
     // FR-003: reason is mandatory whenever at least one field changed.
     let reason_trimmed = reason.trim();
     if reason_trimmed.is_empty() {
@@ -394,18 +468,12 @@ pub fn apply_set_field_edit(
     }
 
     // FR-008: record must have a horizon_id.
-    let horizon_id = current
-        .get("horizon_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AppError::Validation(
-                "Este registro não possui horizon_id associado e não pode gerar operação de curadoria."
-                    .into(),
-            )
-        })?
-        .to_string();
+    let horizon_id = horizon_id_opt.ok_or_else(|| {
+        AppError::Validation(
+            "Este registro não possui horizon_id associado e não pode gerar operação de curadoria."
+                .into(),
+        )
+    })?;
 
     let author_clean = author.trim();
     let author_value = if author_clean.is_empty() {
@@ -452,6 +520,15 @@ pub fn apply_set_field_edit(
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+
+        let is_revert = matches!(&existing, Some((_, old)) if *old == change.new_normalized);
+        let is_blank = change.new_normalized.as_deref().map_or(true, |s| s.trim().is_empty());
+        if is_blank && !is_revert {
+            return Err(AppError::Validation(format!(
+                "O campo '{}' não pode ficar vazio em uma correção de curadoria.",
+                change.field
+            )));
+        }
 
         if let Some((existing_op_id, existing_old_value)) = existing {
             if change.new_normalized == existing_old_value {
@@ -1534,6 +1611,13 @@ fn find_hv2_row_id_by_horizon_id(
         if route != "students" {
             candidate_routes.push("students");
         }
+    } else if entity_type == "initiative" || entity_type == "advisorship" {
+        if route != "initiatives" {
+            candidate_routes.push("initiatives");
+        }
+        if route != "advisorships" {
+            candidate_routes.push("advisorships");
+        }
     }
     for r in candidate_routes {
         let Ok(def) = registry::by_horizon_v2_route(r) else {
@@ -1699,6 +1783,72 @@ mod tests {
             [],
         )
         .unwrap();
+    }
+
+    /// Campos fora da allowlist do horizon_etl (spec 046) ou valores vazios não
+    /// podem virar operação: falham na edição, não no envio ao GitHub.
+    #[test]
+    fn apply_set_field_edit_rejects_unsupported_fields_and_empty_values() {
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+        conn.execute(
+            "UPDATE hv2_researchers SET classification = 'docente' WHERE id = 10",
+            [],
+        )
+        .unwrap();
+
+        // Limpar `classification` (campo fora da allowlist) é rejeitado.
+        let err = apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"classification": ""})),
+            "Motivo",
+            "curador1",
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::Validation(ref m) if m.contains("classification")));
+
+        // Alterar `classification` para outro valor também.
+        assert!(apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"classification": "tecnico"})),
+            "Motivo",
+            "curador1",
+        )
+        .is_err());
+
+        // Esvaziar um campo aceito (`name`) é rejeitado.
+        let err_empty = apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"name": "  "})),
+            "Motivo",
+            "curador1",
+        )
+        .unwrap_err();
+        assert!(matches!(err_empty, AppError::Validation(_)));
+
+        // Nada foi gravado e a linha local ficou intacta (rollback).
+        assert_eq!(list_operations(&conn, None).unwrap().items.len(), 0);
+        let row = crud::hv2_get(&conn, "researchers", 10).unwrap();
+        assert_eq!(row["classification"], json!("docente"));
+        assert_eq!(row["name"], json!("João Silva"));
+
+        // Payload ecoando `classification` sem mudança continua aceito.
+        apply_set_field_edit(
+            &mut conn,
+            "researchers",
+            10,
+            &rec(json!({"classification": "docente", "name": "João da Silva"})),
+            "Nome completo",
+            "curador1",
+        )
+        .unwrap();
+        assert_eq!(list_operations(&conn, None).unwrap().items.len(), 1);
     }
 
     /// SEP-045 T006: gravação de `set_field` escalar, UUID v4, UTC ISO 8601,
@@ -2480,5 +2630,67 @@ mod tests {
         let campus_str = rec["campus"].as_str().unwrap();
         assert!(campus_str.contains("campus:vitoria"));
         assert!(matches!(crud::hv2_get(&conn, "researchers", 12), Err(AppError::NotFound)));
+    }
+
+    #[test]
+    fn apply_set_field_edit_uses_horizon_id_entity_type_and_keeps_advisorship_local_only() {
+        assert_eq!(
+            entity_type_from_horizon_id("initiative:sigpesq-pj:3521"),
+            Some("initiative")
+        );
+        assert_eq!(
+            entity_type_from_horizon_id("advisorship:sigpesq-pt:5016-2210"),
+            Some("advisorship")
+        );
+        assert_eq!(entity_type_from_horizon_id("invalid"), None);
+
+        let mut conn = db::open_in_memory().unwrap();
+        seed_basic(&conn);
+
+        // Projeto exibido na tabela hv2_advisorships tem horizon_id initiative:*
+        conn.execute(
+            "INSERT INTO hv2_advisorships (id, name, status, horizon_id) \
+             VALUES (3521, 'Projeto Orientado', 'Active', 'initiative:sigpesq-pj:3521')",
+            [],
+        )
+        .unwrap();
+        // Orientação em hv2_initiatives tem horizon_id advisorship:*
+        conn.execute(
+            "INSERT INTO hv2_initiatives (id, name, status, horizon_id) \
+             VALUES (5016, 'Orientacao PIBIC', 'Active', 'advisorship:sigpesq-pt:5016-2210')",
+            [],
+        )
+        .unwrap();
+
+        // 1) Editar status em hv2_advisorships #3521 grava operação com entity_type = "initiative"
+        apply_set_field_edit(
+            &mut conn,
+            "advisorships",
+            3521,
+            &rec(json!({"status": "Concluded"})),
+            "Projeto encerrado em 2026",
+            "admin",
+        )
+        .unwrap();
+
+        let ops = list_operations(&conn, None).unwrap();
+        assert_eq!(ops.items.len(), 1);
+        assert_eq!(ops.items[0].entity_type, "initiative");
+        assert_eq!(ops.items[0].horizon_id, "initiative:sigpesq-pj:3521");
+        assert!(validate_operation_for_etl(&ops.items[0]).is_ok());
+
+        // 2) Editar status em hv2_initiatives #5016 (advisorship:*) salva apenas localmente sem reason nem op
+        let updated_adv = apply_set_field_edit(
+            &mut conn,
+            "initiatives",
+            5016,
+            &rec(json!({"status": "Concluded"})),
+            "",
+            "admin",
+        )
+        .unwrap();
+        assert_eq!(updated_adv["status"], json!("Concluded"));
+        let ops_after = list_operations(&conn, None).unwrap();
+        assert_eq!(ops_after.items.len(), 1);
     }
 }

@@ -3,7 +3,7 @@
  */
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
 import EntityForm from '../../src/components/EntityForm.jsx';
 import EntityPage from '../../src/components/EntityPage.jsx';
 
@@ -243,6 +243,36 @@ describe('EntityForm (Horizon v2 & Legacy compatibility)', () => {
       expect.objectContaining({
         campus: 'campus:vitoria',
         _curation_reason: 'Transferido para Vitória',
+      }),
+    );
+  });
+
+  it('SEP-051: shows local-only notice and does not require reason for advisorship:* records', async () => {
+    const onSubmit = vi.fn();
+    render(
+      <EntityForm
+        fields={[{ name: 'status', label: 'Status', type: 'text' }]}
+        initialData={{
+          id: 5016,
+          horizon_id: 'advisorship:sigpesq-pt:5016-2210',
+          status: 'Active',
+        }}
+        showHorizonId={true}
+        onSubmit={onSubmit}
+        onCancel={() => {}}
+      />,
+    );
+
+    expect(screen.getByTestId('advisorship-local-only-notice')).toBeTruthy();
+    expect(screen.queryByLabelText(/motivo da correção/i)).toBeNull();
+
+    fireEvent.change(screen.getByDisplayValue('Active'), { target: { value: 'Concluded' } });
+    fireEvent.click(screen.getByRole('button', { name: /salvar/i }));
+
+    expect(onSubmit).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 5016,
+        status: 'Concluded',
       }),
     );
   });
