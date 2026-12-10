@@ -18,6 +18,6 @@ See `.specify/memory/constitution.md` for the binding rules and
 `docs/estudo-migracao-rust-tauri.md` for the reasoning behind the architecture.
 
 <!-- SPECKIT START -->
-Active Plan: `specs/049-horizon-parquet-export/plan.md`
+Active Plan: `specs/050-fix-missing-lc-tables/plan.md`
 <!-- SPECKIT END -->
 

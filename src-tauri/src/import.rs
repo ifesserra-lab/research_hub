@@ -145,7 +145,14 @@ pub fn snapshot_with_prefix(
     dest.pragma_update(None, "journal_mode", "DELETE")?;
     dest.pragma_update(None, "secure_delete", "ON")?;
     for tabela in crate::registry::listagens_cota_tables() {
-        dest.execute(&format!("DELETE FROM {tabela}"), [])?;
+        let exists: bool = dest.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [tabela],
+            |r| r.get(0),
+        )?;
+        if exists {
+            dest.execute(&format!("DELETE FROM {tabela}"), [])?;
+        }
     }
     dest.execute_batch("VACUUM")?;
     Ok(path)
@@ -1407,5 +1414,81 @@ mod horizon_id_tests {
         // Horizon legado nunca preenche curation_report
         let legacy = import_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
         assert!(legacy.curation_report.is_none());
+    }
+
+    #[test]
+    fn import_succeeds_when_listagens_cota_tables_are_missing() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // Garante que snapshot_with_prefix será acionado nas duas importações
+        conn.execute("INSERT INTO campuses (id, name) VALUES (1, 'Serra')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        // Remove todas as 4 tabelas lc_* (simulando banco em user_version=11 sem listagens)
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS lc_matricula_periodos;
+             DROP TABLE IF EXISTS lc_matriculas;
+             DROP TABLE IF EXISTS lc_pessoas;
+             DROP TABLE IF EXISTS lc_arquivos;",
+        )
+        .unwrap();
+
+        let zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [{"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"}]}"#,
+            ),
+        ]);
+
+        let hv2_summary = import_horizon_v2_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        assert!(hv2_summary.snapshot.is_some());
+        assert_eq!(hv2_summary.total_rows, 1);
+
+        let legacy_summary = import_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        assert!(legacy_summary.snapshot.is_some());
+        assert_eq!(legacy_summary.total_rows, 1);
+    }
+
+    #[test]
+    fn snapshot_wipes_listagens_cota_tables_when_present() {
+        let conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        conn.execute(
+            "INSERT INTO lc_arquivos (id, nome_arquivo, ano, semestre, linhas_lidas, linhas_validas, linhas_rejeitadas, importado_em) \
+             VALUES (1, 'cota.xlsx', 2026, 1, 1, 1, 0, '2026-12-10T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lc_pessoas (id, chave, nome_normalizado) \
+             VALUES (1, 'P000001', 'maria silva')",
+            [],
+        )
+        .unwrap();
+
+        let snap_path = snapshot_with_prefix(&conn, dir.path(), "hub").unwrap();
+        let snap = Connection::open(&snap_path).unwrap();
+        let arq_count: i64 = snap
+            .query_row("SELECT COUNT(*) FROM lc_arquivos", [], |r| r.get(0))
+            .unwrap();
+        let pes_count: i64 = snap
+            .query_row("SELECT COUNT(*) FROM lc_pessoas", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(arq_count, 0);
+        assert_eq!(pes_count, 0);
+
+        // Banco principal permanece intacto
+        let orig_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lc_arquivos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(orig_count, 1);
     }
 }
