@@ -225,4 +225,47 @@ describe('CurationOperationsPage (SEP-045 / Issue #5)', () => {
       expect(mockApiFetch).toHaveBeenCalledWith('/horizon-v2/curation/operations?status=invalid');
     });
   });
+
+  it('SEP-052: renders "Descartar" button only for invalid operations and deletes locally on confirm', async () => {
+    mockApiFetch
+      .mockResolvedValueOnce({
+        items: [
+          {
+            op_id: 'op-inv-1',
+            op: 'set_field',
+            entity_type: 'person',
+            horizon_id: 'person:lattes:10',
+            target_route: 'researchers',
+            field: 'resume',
+            old_value: 'A',
+            new_value: 'B',
+            reason: 'Teste legado',
+            author: 'admin',
+            created_at: '2026-12-10T10:00:00Z',
+            status: 'invalid',
+            report_reason: 'Campo não aceito',
+          },
+          SAMPLE_LIST.items[1], // sent
+        ],
+        counts: { total: 2, pending: 0, sent: 1, invalid: 1 },
+      })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({
+        items: [SAMPLE_LIST.items[1]],
+        counts: { total: 1, pending: 0, sent: 1, invalid: 0 },
+      });
+
+    render(<CurationOperationsPage />);
+
+    const discardButtons = await screen.findAllByRole('button', { name: /descartar/i });
+    expect(discardButtons.length).toBe(1);
+
+    fireEvent.click(discardButtons[0]);
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/horizon-v2/curation/operations/op-inv-1', {
+        method: 'DELETE',
+      });
+    });
+  });
 });

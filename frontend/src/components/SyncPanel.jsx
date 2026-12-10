@@ -406,6 +406,9 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
           ? `Enviado com sucesso! Nova branch criada: ${publishedBranch}${opsSuffix}`
           : `Enviado com sucesso na branch ${publishedBranch}!${opsSuffix}`,
         canRefreshBranches: true,
+        skippedOperations: Array.isArray(res?.skipped_operations)
+          ? res.skipped_operations
+          : [],
         link: {
           url: res.html_url,
           text: res.commit_sha ? res.commit_sha.slice(0, 7) : 'Ver commit',
@@ -514,6 +517,32 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                 >
                   {message.link.text}
                 </a>
+              )}
+              {message.skippedOperations && message.skippedOperations.length > 0 && (
+                <div
+                  data-testid="skipped-curation-ops"
+                  className="mt-2 rounded border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-950"
+                >
+                  <p className="font-semibold">
+                    {message.skippedOperations.length}{' '}
+                    {message.skippedOperations.length === 1
+                      ? 'operação pendente ignorada no envio:'
+                      : 'operações pendentes ignoradas no envio:'}
+                  </p>
+                  <ul className="mt-1 list-disc pl-4 space-y-0.5">
+                    {message.skippedOperations.map((op) => (
+                      <li key={op.op_id}>
+                        <span className="font-mono font-medium">{op.summary}</span>: {op.reason}
+                      </li>
+                    ))}
+                  </ul>
+                  <a
+                    href="/horizon/curadoria"
+                    className="mt-1.5 inline-block font-semibold text-amber-900 underline hover:text-amber-950"
+                  >
+                    Revisar em Operações de Curadoria
+                  </a>
+                </div>
               )}
               {allowUpload && message.type === 'success' && message.canRefreshBranches && (
                 <button

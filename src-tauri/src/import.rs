@@ -145,7 +145,14 @@ pub fn snapshot_with_prefix(
     dest.pragma_update(None, "journal_mode", "DELETE")?;
     dest.pragma_update(None, "secure_delete", "ON")?;
     for tabela in crate::registry::listagens_cota_tables() {
-        dest.execute(&format!("DELETE FROM {tabela}"), [])?;
+        let exists: bool = dest.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [tabela],
+            |r| r.get(0),
+        )?;
+        if exists {
+            dest.execute(&format!("DELETE FROM {tabela}"), [])?;
+        }
     }
     dest.execute_batch("VACUUM")?;
     Ok(path)
@@ -343,7 +350,12 @@ where
         }
 
         if load_horizon_ids && def.has_horizon_id() {
-            let entity_type = def.horizon_entity_type().unwrap_or(def.canonical_table());
+            let lookup_types = def.horizon_lookup_entity_types();
+            let entity_type = lookup_types
+                .first()
+                .copied()
+                .or_else(|| def.horizon_entity_type())
+                .unwrap_or(def.canonical_table());
             let id_idx = table.columns.iter().position(|c| c == "id");
             let label_idx = def
                 .search_column
@@ -369,12 +381,13 @@ where
                     let parsed_id = id_idx
                         .and_then(|i| row[i].as_deref())
                         .and_then(|s| s.parse::<i64>().ok());
-                    let resolved_hid = parsed_id
-                        .and_then(|id| {
+                    let resolved_hid = parsed_id.and_then(|id| {
+                        lookup_types.iter().find_map(|et| {
                             horizon_ids_catalog
-                                .get(&(entity_type.to_string(), id))
+                                .get(&((*et).to_string(), id))
                                 .cloned()
-                        });
+                        })
+                    });
                     if resolved_hid.is_none() {
                         table_missing += 1;
                         missing_total += 1;
@@ -1407,5 +1420,140 @@ mod horizon_id_tests {
         // Horizon legado nunca preenche curation_report
         let legacy = import_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
         assert!(legacy.curation_report.is_none());
+    }
+
+    #[test]
+    fn import_succeeds_when_listagens_cota_tables_are_missing() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        // Garante que snapshot_with_prefix será acionado nas duas importações
+        conn.execute("INSERT INTO campuses (id, name) VALUES (1, 'Serra')", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO hv2_campuses (id, name, horizon_id) VALUES (1, 'Serra', 'campus:serra')",
+            [],
+        )
+        .unwrap();
+
+        // Remove todas as 4 tabelas lc_* (simulando banco em user_version=11 sem listagens)
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS lc_matricula_periodos;
+             DROP TABLE IF EXISTS lc_matriculas;
+             DROP TABLE IF EXISTS lc_pessoas;
+             DROP TABLE IF EXISTS lc_arquivos;",
+        )
+        .unwrap();
+
+        let zip = make_hv2_zip(&[
+            ("campuses_canonical.json", r#"[{"id": 1, "name": "Serra"}]"#),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [{"entity_type": "campus", "id": 1, "horizon_id": "campus:serra"}]}"#,
+            ),
+        ]);
+
+        let hv2_summary = import_horizon_v2_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        assert!(hv2_summary.snapshot.is_some());
+        assert_eq!(hv2_summary.total_rows, 1);
+
+        let legacy_summary = import_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        assert!(legacy_summary.snapshot.is_some());
+        assert_eq!(legacy_summary.total_rows, 1);
+    }
+
+    #[test]
+    fn snapshot_wipes_listagens_cota_tables_when_present() {
+        let conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        conn.execute(
+            "INSERT INTO lc_arquivos (id, nome_arquivo, ano, semestre, linhas_lidas, linhas_validas, linhas_rejeitadas, importado_em) \
+             VALUES (1, 'cota.xlsx', 2026, 1, 1, 1, 0, '2026-12-10T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO lc_pessoas (id, chave, nome_normalizado) \
+             VALUES (1, 'P000001', 'maria silva')",
+            [],
+        )
+        .unwrap();
+
+        let snap_path = snapshot_with_prefix(&conn, dir.path(), "hub").unwrap();
+        let snap = Connection::open(&snap_path).unwrap();
+        let arq_count: i64 = snap
+            .query_row("SELECT COUNT(*) FROM lc_arquivos", [], |r| r.get(0))
+            .unwrap();
+        let pes_count: i64 = snap
+            .query_row("SELECT COUNT(*) FROM lc_pessoas", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(arq_count, 0);
+        assert_eq!(pes_count, 0);
+
+        // Banco principal permanece intacto
+        let orig_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM lc_arquivos", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(orig_count, 1);
+    }
+
+    /// SEP-051 / Issue #14: `hv2_initiatives` tenta `initiative` e fallback `advisorship`;
+    /// `hv2_advisorships` consulta como `initiative`. Apenas ausências reais vão para `horizon_id_report`.
+    #[test]
+    fn import_horizon_v2_maps_initiatives_and_advisorships_entity_types() {
+        let mut conn = db::open_in_memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+
+        let zip = make_hv2_zip(&[
+            (
+                "initiatives_canonical.json",
+                r#"[
+                    {"id": 3521, "name": "Projeto Pesquisa"},
+                    {"id": 5016, "name": "Orientacao PIBIC"}
+                ]"#,
+            ),
+            (
+                "advisorships_canonical.json",
+                r#"[
+                    {"id": 3521, "name": "Projeto Pesquisa"},
+                    {"id": 9999, "name": "Projeto Sem Catalogo"}
+                ]"#,
+            ),
+            (
+                "horizon_ids_canonical.json",
+                r#"{"ids": [
+                    {"entity_type": "initiative", "id": 3521, "horizon_id": "initiative:sigpesq-pj:3521"},
+                    {"entity_type": "advisorship", "id": 5016, "horizon_id": "advisorship:sigpesq-pt:5016-2210"}
+                ]}"#,
+            ),
+        ]);
+
+        let summary = import_horizon_v2_archive(&mut conn, &zip, dir.path(), |_| {}).unwrap();
+        let rep = summary.horizon_id_report.expect("horizon_id_report esperado");
+        assert!(rep.catalog_present);
+        assert_eq!(rep.total_missing, 1);
+        assert_eq!(rep.sample.len(), 1);
+        assert_eq!(rep.sample[0].table, "advisorships");
+        assert_eq!(rep.sample[0].entity_type, "initiative");
+        assert_eq!(rep.sample[0].id, 9999);
+
+        let pj_hid: String = conn
+            .query_row("SELECT horizon_id FROM hv2_initiatives WHERE id = 3521", [], |r| r.get(0))
+            .unwrap();
+        let adv_hid: String = conn
+            .query_row("SELECT horizon_id FROM hv2_initiatives WHERE id = 5016", [], |r| r.get(0))
+            .unwrap();
+        let adv_table_hid: String = conn
+            .query_row("SELECT horizon_id FROM hv2_advisorships WHERE id = 3521", [], |r| r.get(0))
+            .unwrap();
+        let missing_hid: Option<String> = conn
+            .query_row("SELECT horizon_id FROM hv2_advisorships WHERE id = 9999", [], |r| r.get(0))
+            .unwrap();
+
+        assert_eq!(pj_hid, "initiative:sigpesq-pj:3521");
+        assert_eq!(adv_hid, "advisorship:sigpesq-pt:5016-2210");
+        assert_eq!(adv_table_hid, "initiative:sigpesq-pj:3521");
+        assert!(missing_hid.is_none());
     }
 }

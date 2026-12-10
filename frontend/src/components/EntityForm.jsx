@@ -8,6 +8,13 @@ const RELATIONAL_FIELD_TARGETS = {
   organization: { target: 'organizations', label: 'Organização' },
 };
 
+const ETL_ACCEPTED_FIELDS = {
+  person: ['campus', 'name'],
+  research_group: ['campus'],
+  initiative: ['campus', 'status'],
+  organization: ['name'],
+};
+
 const VALID_ENTITY_ROUTES = new Set([
   'researchers',
   'articles',
@@ -71,6 +78,9 @@ export default function EntityForm({
   const [relationalOptions, setRelationalOptions] = useState({});
   const isEditing = initialData.id !== undefined && initialData.id !== null;
   const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
+  const isAdvisorshipRecord = horizonId.startsWith('advisorship:');
+  const horizonEntityType = horizonId.includes(':') ? horizonId.split(':')[0] : '';
+  const etlAcceptedFields = ETL_ACCEPTED_FIELDS[horizonEntityType] || [];
 
   useEffect(() => {
     if (!showHorizonId || !isEditing) return;
@@ -119,15 +129,20 @@ export default function EntityForm({
   const handleSubmit = (e) => {
     e.preventDefault();
     if (showHorizonId && isEditing) {
-      const changed = Object.keys(data).some(
-        (k) => k !== 'id' && k !== 'horizon_id' && data[k] !== initialData[k],
+      if (isAdvisorshipRecord) {
+        setReasonError('');
+        onSubmit(data);
+        return;
+      }
+      const changedEtl = Object.keys(data).some(
+        (k) => etlAcceptedFields.includes(k) && data[k] !== initialData[k],
       );
-      if (changed && !reason.trim()) {
+      if (changedEtl && !reason.trim()) {
         setReasonError('O motivo da correção é obrigatório.');
         return;
       }
       setReasonError('');
-      onSubmit({ ...data, _curation_reason: reason.trim() });
+      onSubmit(changedEtl ? { ...data, _curation_reason: reason.trim() } : data);
       return;
     }
     onSubmit(data);
@@ -141,7 +156,7 @@ export default function EntityForm({
       <h3 className="mb-4 text-lg font-semibold text-slate-900">
         {initialData.id ? 'Editar' : 'Criar'}
       </h3>
-      {showHorizonId && isEditing && (
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
         <div
           data-testid="horizon-id-banner"
           className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-sm"
@@ -165,6 +180,32 @@ export default function EntityForm({
               {copiedHid ? 'Copiado!' : 'Copiar'}
             </button>
           )}
+        </div>
+      )}
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
+        <div
+          data-testid="horizon-etl-fields-notice"
+          className="mb-4 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+        >
+          {etlAcceptedFields.length > 0 ? (
+            <>
+              Campos sincronizáveis com o <code>horizon_etl</code>:{' '}
+              <span className="font-mono font-semibold">{etlAcceptedFields.join(', ')}</span>.
+              Edições em outros campos atualizam apenas a base local (sem exigir motivo).
+            </>
+          ) : (
+            <>
+              Edições nesta entidade atualizam apenas a base local e não geram operações de curadoria para o <code>horizon_etl</code>.
+            </>
+          )}
+        </div>
+      )}
+      {showHorizonId && isEditing && isAdvisorshipRecord && (
+        <div
+          data-testid="advisorship-local-only-notice"
+          className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900"
+        >
+          Orientações (<code>advisorship</code>) ainda não são sincronizadas com o Horizon ETL — as alterações serão salvas apenas na base local.
         </div>
       )}
       <div className="space-y-4">
@@ -320,7 +361,7 @@ export default function EntityForm({
           );
         })}
       </div>
-      {showHorizonId && isEditing && (
+      {showHorizonId && isEditing && !isAdvisorshipRecord && (
         <div className="mt-5 pt-4 border-t border-slate-200">
           <label
             htmlFor="curation-reason"

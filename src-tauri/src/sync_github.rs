@@ -42,6 +42,8 @@ pub struct UploadResult {
     pub created_branch: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sent_operations: Option<usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_operations: Vec<crate::curation_domain::SkippedCurationOperation>,
 }
 
 /// Resultado da checagem prévia do destino (US2-2 / T014).
@@ -574,6 +576,7 @@ impl GitHubClient {
                     branch: publish_branch.to_string(),
                     created_branch: true,
                     sent_operations: None,
+                    skipped_operations: Vec::new(),
                 });
             }
 
@@ -613,6 +616,7 @@ impl GitHubClient {
                 branch: publish_branch.to_string(),
                 created_branch: false,
                 sent_operations: None,
+                skipped_operations: Vec::new(),
             });
         }
     }
@@ -799,6 +803,7 @@ impl GitHubClient {
                     branch: publish_branch.to_string(),
                     created_branch: true,
                     sent_operations: None,
+                    skipped_operations: Vec::new(),
                 });
             }
 
@@ -840,6 +845,7 @@ impl GitHubClient {
                 branch: publish_branch.to_string(),
                 created_branch: false,
                 sent_operations: None,
+                skipped_operations: Vec::new(),
             });
         }
     }
@@ -1521,21 +1527,30 @@ pub async fn upload_horizon_v2_curation_with_options(
     crate::sync_domain::check_upload_allowed("horizon_v2")?;
 
     let local_ops = crate::curation_domain::load_all_operations_chronological(conn)?;
-    let pending_ids: Vec<String> = local_ops
-        .iter()
-        .filter(|op| op.status == "pending")
-        .map(|op| op.op_id.clone())
-        .collect();
-    if pending_ids.is_empty() {
+    let has_any_pending = local_ops.iter().any(|op| op.status == "pending");
+    if !has_any_pending {
         return Err(AppError::Validation(
             "Não há operações de curadoria pendentes para enviar ao GitHub.".into(),
         ));
     }
 
-    // Validação pré-envio (spec 046 + LGPD) ANTES de qualquer chamada de rede.
-    for op in &local_ops {
-        crate::curation_domain::validate_operation_for_etl(op)?;
+    // Validação pré-envio EXCLUSIVAMENTE sobre operações `pending` (spec 046 + LGPD)
+    // ANTES de qualquer chamada de rede. Operações inválidas não bloqueiam as válidas
+    // (SEP-052 / Issue #12).
+    let (valid_pending, skipped_invalid) =
+        crate::curation_domain::partition_pending_operations_for_upload(&local_ops);
+    if valid_pending.is_empty() {
+        let reasons: Vec<String> = skipped_invalid
+            .iter()
+            .map(|s| format!("- {}: {}", s.summary, s.reason))
+            .collect();
+        return Err(AppError::Validation(format!(
+            "Nenhuma operação pendente válida para envio ao GitHub:\n{}",
+            reasons.join("\n")
+        )));
     }
+    let valid_pending_ids: Vec<String> =
+        valid_pending.iter().map(|op| op.op_id.clone()).collect();
 
     let file = crate::sync_domain::load_config(data_dir)?;
     let cfg = crate::sync_domain::effective_project_config("horizon_v2", &file);
@@ -1558,7 +1573,7 @@ pub async fn upload_horizon_v2_curation_with_options(
         .fetch_file_bytes(owner, repo, &plan.base_branch, &cfg.path)
         .await?;
     let payload_bytes =
-        crate::curation_domain::build_curations_json(&local_ops, remote_bytes.as_deref())?;
+        crate::curation_domain::build_curations_json(&valid_pending, remote_bytes.as_deref())?;
 
     let mut res = upload_horizon_export_with_options(
         payload_bytes,
@@ -1571,9 +1586,10 @@ pub async fn upload_horizon_v2_curation_with_options(
     )
     .await?;
 
-    // Somente após confirmação do commit remoto: pending -> sent.
-    let promoted = crate::curation_domain::mark_operations_sent(conn, &pending_ids)?;
+    // Somente após confirmação do commit remoto: apenas as `pending` válidas enviadas viram `sent`.
+    let promoted = crate::curation_domain::mark_operations_sent(conn, &valid_pending_ids)?;
     res.sent_operations = Some(promoted);
+    res.skipped_operations = skipped_invalid;
     Ok(res)
 }
 

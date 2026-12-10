@@ -55,8 +55,48 @@ fn configure(conn: &Connection) -> Result<(), AppError> {
     Ok(())
 }
 
+/// Migrations composed solely of idempotent `CREATE TABLE/INDEX IF NOT EXISTS`
+/// statements: `(user_version, expected_tables)`.
+const IDEMPOTENT_TABLE_MIGRATIONS: &[(usize, &[&str])] = &[
+    (3, &["egressos_files", "egressos_rows"]),
+    (4, &["egressos_dados_files", "egressos_dados_rows"]),
+    (7, &["custom_dashboard_charts"]),
+    (8, &["ai_chat_messages"]),
+    (9, &["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"]),
+    (11, &["hv2_curation_operations"]),
+];
+
+fn verify_and_repair_schema(conn: &Connection, current: usize) -> Result<(), AppError> {
+    for &(version, expected_tables) in IDEMPOTENT_TABLE_MIGRATIONS {
+        if current < version {
+            continue;
+        }
+        let mut missing = Vec::new();
+        for &table in expected_tables {
+            let exists: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                missing.push(table);
+            }
+        }
+        if !missing.is_empty() {
+            log::warn!(
+                "db::migrate: banco na versão {current} sem tabela(s) {:?} da migração {:03}; reaplicando DDL idempotente.",
+                missing,
+                version
+            );
+            conn.execute_batch(MIGRATIONS[version - 1])?;
+        }
+    }
+    Ok(())
+}
+
 /// Apply pending migrations, tracked by `PRAGMA user_version` (FR-003).
-/// Idempotent: re-running on an up-to-date database is a no-op.
+/// Idempotent: re-running on an up-to-date database is a no-op, and any missing
+/// idempotent tables for already-applied migrations are repaired automatically.
 pub fn migrate(conn: &Connection) -> Result<(), AppError> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let current = usize::try_from(current)
@@ -74,6 +114,8 @@ pub fn migrate(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(sql)?;
         conn.pragma_update(None, "user_version", i as i64 + 1)?;
     }
+
+    verify_and_repair_schema(conn, MIGRATIONS.len())?;
     Ok(())
 }
 
@@ -717,5 +759,57 @@ mod tests {
                 [],
             )
             .is_err());
+    }
+
+    #[test]
+    fn initialize_repairs_missing_idempotent_tables_while_preserving_existing_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let conn = initialize(dir.path()).unwrap();
+        conn.execute("INSERT INTO campuses (id, name) VALUES (1, 'Serra')", [])
+            .unwrap();
+        conn.execute_batch(
+            "DROP TABLE lc_matricula_periodos;
+             DROP TABLE lc_matriculas;
+             DROP TABLE lc_pessoas;
+             DROP TABLE lc_arquivos;
+             DROP TABLE hv2_curation_operations;",
+        )
+        .unwrap();
+        drop(conn);
+
+        // Reabrir o banco em user_version=11 sem tabelas lc_* / curadoria deve recriá-las
+        let repaired = initialize(dir.path()).unwrap();
+        for table in [
+            "lc_arquivos",
+            "lc_pessoas",
+            "lc_matriculas",
+            "lc_matricula_periodos",
+            "hv2_curation_operations",
+        ] {
+            let exists: bool = repaired
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(exists, "tabela '{table}' deveria ter sido recriada em initialize()");
+        }
+        let campus_name: String = repaired
+            .query_row("SELECT name FROM campuses WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(campus_name, "Serra");
+        let admins: i64 = repaired
+            .query_row("SELECT COUNT(*) FROM admins", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(admins, 1);
+        drop(repaired);
+
+        // Terceira abertura é idempotente e preserva tudo
+        let third = initialize(dir.path()).unwrap();
+        let campus_name_after: String = third
+            .query_row("SELECT name FROM campuses WHERE id = 1", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(campus_name_after, "Serra");
     }
 }
