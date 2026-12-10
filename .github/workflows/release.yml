@@ -32,10 +32,52 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}
+      - name: Resolve build matrix
+        id: set-matrix
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PLATFORM: ${{ inputs.platform }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          entries = [
+              {
+                  "key": "macos",
+                  "platform": "macos-14",
+                  "target": "universal-apple-darwin",
+                  "rust_targets": "aarch64-apple-darwin,x86_64-apple-darwin",
+                  "bundles": "app,dmg",
+              },
+              {
+                  "key": "windows",
+                  "platform": "windows-latest",
+                  "target": "",
+                  "rust_targets": "",
+                  "bundles": "msi,nsis",
+              },
+              {
+                  "key": "linux",
+                  "platform": "ubuntu-latest",
+                  "target": "",
+                  "rust_targets": "",
+                  "bundles": "deb,rpm,appimage",
+              },
+          ]
+
+          selected = os.environ.get("INPUT_PLATFORM", "").strip()
+          if os.environ.get("EVENT_NAME") == "workflow_dispatch" and selected and selected != "all":
+              entries = [e for e in entries if e["key"] == selected]
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+              fh.write("matrix=" + json.dumps(entries, separators=(",", ":")) + "\n")
+          PY
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-node@v4
         with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
@@ -60,23 +102,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - key: macos
-            platform: macos-14
-            target: universal-apple-darwin
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-            bundles: "app,dmg"
-          - key: windows
-            platform: windows-latest
-            target: ""
-            rust-targets: ""
-            bundles: "msi,nsis"
-          - key: linux
-            platform: ubuntu-latest
-            target: ""
-            rust-targets: ""
-            bundles: "deb,rpm,appimage"
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == '' || inputs.platform == matrix.key }}
+        include: ${{ fromJson(needs.test.outputs.matrix) }}
     runs-on: ${{ matrix.platform }}
     steps:
       - name: Checkout
@@ -102,7 +128,7 @@ jobs:
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust-targets }}
+          targets: ${{ matrix.rust_targets }}
 
       - name: Rust cache
         uses: swatinem/rust-cache@v2
