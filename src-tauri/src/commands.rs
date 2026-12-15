@@ -176,6 +176,86 @@ pub fn hv2_undo_curation_operation(
 }
 
 #[tauri::command(async)]
+pub fn project_curation_list_operations(
+    state: State<'_, AppState>,
+    project: String,
+    status: Option<String>,
+) -> Result<crate::project_curation::ProjectCurationOperationsList, AppError> {
+    if project == "egressos_dados" {
+        state.require_egressos_dados_session()?;
+    } else {
+        state.require_session()?;
+    }
+    let conn = state.db()?;
+    crate::project_curation::list_project_operations(&conn, &project, status.as_deref())
+}
+
+#[tauri::command(async)]
+pub fn project_curation_undo_operation(
+    state: State<'_, AppState>,
+    project: String,
+    op_id: String,
+) -> Result<(), AppError> {
+    if project == "egressos_dados" {
+        state.require_egressos_dados_session()?;
+    } else {
+        state.require_session()?;
+    }
+    let mut conn = state.db()?;
+    crate::project_curation::undo_or_discard_project_operation(&mut conn, &project, &op_id)
+}
+
+#[tauri::command(async)]
+pub fn project_curation_mark_removal(
+    state: State<'_, AppState>,
+    project: String,
+    op_id: String,
+) -> Result<(), AppError> {
+    if project == "egressos_dados" {
+        state.require_egressos_dados_session()?;
+    } else {
+        state.require_session()?;
+    }
+    let mut conn = state.db()?;
+    crate::project_curation::mark_operation_pending_removal(&mut conn, &project, &op_id)
+}
+
+#[tauri::command(async)]
+pub async fn project_curation_refresh_report(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    project: String,
+) -> Result<crate::project_curation::ProjectReportReconcileSummary, AppError> {
+    if project == "egressos_dados" {
+        state.require_egressos_dados_session()?;
+    } else {
+        state.require_session()?;
+    }
+    let data_dir = app_data_dir(&app)?;
+    let config = crate::sync_domain::load_config(&data_dir)?;
+    let client = crate::sync_github::GitHubClient::new(
+        crate::sync_github::GITHUB_API,
+        config.token,
+    );
+    let mut conn = state.etl_connection()?;
+    match project.as_str() {
+        "src" => crate::sync_github::refresh_src_curation_report(&mut conn, None, &client).await,
+        "egressos_dados" => {
+            crate::sync_github::refresh_egressos_dados_curation_report(
+                &mut conn,
+                &data_dir,
+                None,
+                &client,
+            )
+            .await
+        }
+        other => Err(AppError::Validation(format!(
+            "Projeto inválido para relatório de curadoria: '{other}'."
+        ))),
+    }
+}
+
+#[tauri::command(async)]
 pub fn hv2_relational_options(
     state: State<'_, AppState>,
     target: String,
@@ -543,10 +623,17 @@ pub fn src_update_acao(
     state: State<'_, AppState>,
     id: i64,
     payload: crate::crud::Record,
+    reason: Option<String>,
 ) -> Result<(), AppError> {
-    state.require_session()?;
-    let conn = state.db()?;
-    crate::src_domain::update_acao(&conn, id, &payload)
+    let session = state.require_session()?;
+    let mut conn = state.db()?;
+    crate::project_curation::apply_src_acao_edit_with_curation(
+        &mut conn,
+        id,
+        &payload,
+        reason.as_deref().unwrap_or(""),
+        &session.username,
+    )
 }
 
 #[tauri::command(async)]
@@ -932,8 +1019,10 @@ pub async fn github_upload(
     };
 
     let result = if project == "egressos" {
+        Err(crate::sync_domain::check_upload_allowed("egressos").unwrap_err())
+    } else if project == "src" {
         let mut conn = state.etl_connection()?;
-        crate::sync_github::upload_egressos_dir_with_options(
+        crate::sync_github::upload_src_curation_with_options(
             &mut conn,
             &data_dir,
             confirm_overwrite.unwrap_or(false),
@@ -944,16 +1033,11 @@ pub async fn github_upload(
             },
         )
         .await
-    } else if project == "src" {
-        let bytes = {
-            let conn = state.etl_connection()?;
-            crate::src_domain::export(&conn)?.into_bytes()
-        };
-
-        crate::sync_github::upload_horizon_export_with_options(
-            bytes,
+    } else if project == "egressos_dados" {
+        let mut conn = state.etl_connection()?;
+        crate::sync_github::upload_egressos_dados_curation_with_options(
+            &mut conn,
             &data_dir,
-            &project,
             confirm_overwrite.unwrap_or(false),
             &branch_options,
             &client,
@@ -1363,10 +1447,18 @@ pub fn egressos_dados_update_row(
     id: i64,
     payload: crate::crud::Record,
     propagate: Option<bool>,
+    reason: Option<String>,
 ) -> Result<crate::egressos_dados_domain::EgressosDadosMutationResult, AppError> {
-    state.require_egressos_dados_session()?;
+    let session = state.require_egressos_dados_session()?;
     let mut conn = state.db()?;
-    crate::egressos_dados_domain::update_row(&mut conn, id, &payload, propagate.unwrap_or(false))
+    crate::project_curation::apply_egressos_dados_edit_with_curation(
+        &mut conn,
+        id,
+        &payload,
+        propagate.unwrap_or(false),
+        reason.as_deref().unwrap_or(""),
+        &session.login,
+    )
 }
 
 #[tauri::command(async)]

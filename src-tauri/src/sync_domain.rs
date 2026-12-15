@@ -39,6 +39,11 @@ pub const DEFAULT_EGRESSOS_DADOS_PATH: &str = ".";
 /// Caminho padrão do arquivo de curadoria do Horizon v2 (`SEP-047` / Issue #7).
 pub const DEFAULT_HORIZON_V2_CURATION_PATH: &str = "data/curation/horizon_curations.json";
 
+/// Caminhos padrão de curadoria e relatório para `src` (`extensoes`) e `egressos_dados` (`SEP-054` / Issue #17).
+pub const DEFAULT_SRC_CURATION_PATH: &str = "estado/curadoria.json";
+pub const DEFAULT_EGRESSOS_DADOS_CURATION_PATH: &str = "data/curadoria.json";
+pub const DEFAULT_SRC_REPORT_URL: &str = "https://ifesserra-lab.github.io/extensoes/api/curadoria_relatorio.json";
+
 /// Representa uma branch existente em um repositório GitHub consultado via API (`SEP-038`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct RemoteBranchInfo {
@@ -330,12 +335,15 @@ pub fn ensure_known_project(project: &str) -> Result<(), AppError> {
     }
 }
 
-/// Política de envio para o GitHub (`SEP-038` / `SEP-039`): todos os 5
-/// programas suportados (`horizon`, `horizon_v2`, `src`, `egressos` e `egressos_dados`) estão
-/// autorizados a publicar seus exports no GitHub.
+/// Política de envio para o GitHub (`SEP-054` / Issue #17): `egressos` (site)
+/// passa a ser somente leitura — correções devem ir para `egressos_dados`.
 pub fn check_upload_allowed(project: &str) -> Result<(), AppError> {
     match project {
-        "horizon" | "horizon_v2" | "src" | "egressos" | "egressos_dados" => Ok(()),
+        "horizon" | "horizon_v2" | "src" | "egressos_dados" => Ok(()),
+        "egressos" => Err(AppError::SyncConfig(
+            "O projeto Egressos (site) é somente leitura. Envie correções pelo projeto Egressos — Dados."
+                .into(),
+        )),
         other => Err(AppError::SyncConfig(format!(
             "Projeto desconhecido: {other}"
         ))),
@@ -747,6 +755,11 @@ pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> Project
                     || resolved.path.trim().to_ascii_lowercase().ends_with(".zip"))
             {
                 resolved.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+            } else if project == "src"
+                && (resolved.path.trim().is_empty()
+                    || resolved.path.trim() == "dados/src_consolidado.json")
+            {
+                resolved.path = DEFAULT_SRC_CURATION_PATH.to_string();
             }
             return resolved;
         }
@@ -766,6 +779,10 @@ pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> Project
         && (cfg.path.trim().is_empty() || cfg.path.trim().to_ascii_lowercase().ends_with(".zip"))
     {
         cfg.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+    } else if project == "src"
+        && (cfg.path.trim().is_empty() || cfg.path.trim() == "dados/src_consolidado.json")
+    {
+        cfg.path = DEFAULT_SRC_CURATION_PATH.to_string();
     }
     cfg
 }
@@ -1173,11 +1190,15 @@ mod tests {
     // ------------------------------------------------------------ política
 
     #[test]
-    fn envio_dos_quatro_projetos_e_permitido_incluindo_src() {
+    fn envio_dos_projetos_ativos_e_permitido_e_egressos_bloqueado_somente_leitura() {
         assert!(check_upload_allowed("horizon").is_ok());
+        assert!(check_upload_allowed("horizon_v2").is_ok());
         assert!(check_upload_allowed("src").is_ok());
-        assert!(check_upload_allowed("egressos").is_ok());
         assert!(check_upload_allowed("egressos_dados").is_ok());
+        assert_eq!(
+            check_upload_allowed("egressos").unwrap_err().kind(),
+            "sync_config"
+        );
         assert_eq!(
             check_upload_allowed("outro").unwrap_err().kind(),
             "sync_config"
@@ -1267,9 +1288,9 @@ mod tests {
     // --------------------------------------------------------- SEP-035 (T029)
 
     #[test]
-    fn egressos_esta_nos_projetos_com_upload_permitido_e_valida_pasta_dados() {
+    fn egressos_esta_nos_projetos_e_bloqueado_para_upload_somente_leitura() {
         assert!(PROJECTS.contains(&"egressos"));
-        assert!(check_upload_allowed("egressos").is_ok());
+        assert!(check_upload_allowed("egressos").is_err());
         assert!(validate_path("egressos", "dados").is_ok());
         assert!(validate_path("egressos", "sub/dados").is_ok());
         assert_eq!(

@@ -90,6 +90,8 @@ export default function EgressosDadosTablesPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRowId, setEditingRowId] = useState(null);
   const [formValues, setFormValues] = useState({});
+  const [originalFormValues, setOriginalFormValues] = useState({});
+  const [curationReason, setCurationReason] = useState('');
   const [rawJsonDraft, setRawJsonDraft] = useState('');
   const [useRawJsonMode, setUseRawJsonMode] = useState(false);
   const [propagateEdit, setPropagateEdit] = useState(false);
@@ -301,6 +303,8 @@ export default function EgressosDadosTablesPage() {
       }
       setEditingRowId(rowId);
       setFormValues(clean);
+      setOriginalFormValues(clean);
+      setCurationReason('');
       setRawJsonDraft(JSON.stringify(clean, null, 2));
       setUseRawJsonMode(false);
       setPropagateEdit(false);
@@ -314,6 +318,7 @@ export default function EgressosDadosTablesPage() {
   function closeRecordModal() {
     setModalOpen(false);
     setEditingRowId(null);
+    setCurationReason('');
     setModalError(null);
     setDirty(false);
   }
@@ -358,11 +363,29 @@ export default function EgressosDadosTablesPage() {
         });
         setFeedback({ type: 'success', text: 'Novo registro criado com sucesso.' });
       } else {
+        const EGRESSOS_CURATION_FIELDS = ['cargo_atual', 'empresa_atual', 'local_atual'];
+        const hasSlug = Boolean(
+          originalFormValues.slug ||
+            originalFormValues.perfil ||
+            originalFormValues.linkedin ||
+            originalFormValues.linkedin_url ||
+            originalFormValues.url
+        );
+        const changedCurationField =
+          hasSlug &&
+          EGRESSOS_CURATION_FIELDS.some(
+            (f) => (payloadToSave[f] ?? null) !== (originalFormValues[f] ?? null)
+          );
+        if (changedCurationField && !curationReason.trim()) {
+          setModalError('O motivo da correção é obrigatório para cargo_atual, empresa_atual ou local_atual.');
+          return;
+        }
         const res = await apiFetch(`/egressos-dados/rows/${editingRowId}`, {
           method: 'PUT',
           body: JSON.stringify({
             payload: payloadToSave,
             propagate: propagateEdit,
+            _curation_reason: changedCurationField ? curationReason.trim() : null,
           }),
         });
         const propMsg =
@@ -898,6 +921,18 @@ export default function EgressosDadosTablesPage() {
             </div>
 
             <form onSubmit={handleSaveRecord} className="space-y-4">
+              {editingRowId !== null && (
+                <div
+                  data-testid="egressos-dados-curation-fields-notice"
+                  className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+                >
+                  Campos sincronizáveis em <code>data/curadoria.json</code>:{' '}
+                  <span className="font-mono font-semibold">
+                    cargo_atual, empresa_atual, local_atual
+                  </span>
+                  . Outros campos atualizam apenas a base local (sem exigir motivo).
+                </div>
+              )}
               {!useRawJsonMode ? (
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {Array.from(
@@ -957,6 +992,26 @@ export default function EgressosDadosTablesPage() {
                     value={rawJsonDraft}
                     onChange={(e) => setRawJsonDraft(e.target.value)}
                     className="w-full border border-slate-300 rounded p-2.5 text-xs font-mono"
+                  />
+                </div>
+              )}
+
+              {/* Motivo de curadoria (egressos_dados) */}
+              {editingRowId !== null && (
+                <div>
+                  <label
+                    htmlFor="egressos-curation-reason"
+                    className="block text-xs font-semibold text-slate-700 mb-1"
+                  >
+                    Motivo da correção (obrigatório ao alterar cargo_atual, empresa_atual ou local_atual)
+                  </label>
+                  <input
+                    id="egressos-curation-reason"
+                    type="text"
+                    value={curationReason}
+                    onChange={(e) => setCurationReason(e.target.value)}
+                    placeholder="Ex.: Promoção confirmada com a egressa"
+                    className="w-full border border-slate-300 rounded px-2.5 py-1.5 text-sm"
                   />
                 </div>
               )}

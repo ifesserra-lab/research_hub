@@ -12,6 +12,7 @@ pub mod json_io;
 pub mod listagens_cota;
 pub mod parquet_export;
 pub mod parquet_io;
+pub mod project_curation;
 pub mod db;
 pub mod error;
 pub mod registry;
@@ -119,6 +120,10 @@ pub fn run() {
             commands::hv2_list_curation_operations,
             commands::hv2_undo_curation_operation,
             commands::hv2_relational_options,
+            commands::project_curation_list_operations,
+            commands::project_curation_undo_operation,
+            commands::project_curation_mark_removal,
+            commands::project_curation_refresh_report,
             commands::import_canonical_zip,
             commands::export_canonical_zip,
             commands::import_horizon_v2_zip,

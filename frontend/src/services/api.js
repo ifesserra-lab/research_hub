@@ -93,8 +93,15 @@ const ROUTES = [
   [/^\/src\/acoes\/(\d+)$/, 'GET', (m) =>
     invoke('src_get_acao', { id: Number(m[1]) })],
 
-  [/^\/src\/acoes\/(\d+)$/, 'PUT', (m, b) =>
-    invoke('src_update_acao', { id: Number(m[1]), payload: b ?? {} })],
+  [/^\/src\/acoes\/(\d+)$/, 'PUT', (m, b) => {
+    const body = b ?? {};
+    const { _curation_reason, ...rest } = body;
+    return invoke('src_update_acao', {
+      id: Number(m[1]),
+      payload: rest,
+      reason: _curation_reason ?? null,
+    });
+  }],
 
   [/^\/src\/acoes\/(\d+)$/, 'DELETE', (m, _b, q) =>
     invoke('src_delete_acao', { id: Number(m[1]), force: q.get('force') === 'true' })],
@@ -201,12 +208,16 @@ const ROUTES = [
   [/^\/egressos-dados\/rows\/(\d+)$/, 'GET', (m) =>
     invoke('egressos_dados_get_row', { id: Number(m[1]) })],
 
-  [/^\/egressos-dados\/rows\/(\d+)$/, 'PUT', (m, b) =>
-    invoke('egressos_dados_update_row', {
+  [/^\/egressos-dados\/rows\/(\d+)$/, 'PUT', (m, b) => {
+    const rawPayload = b?.payload ?? b ?? {};
+    const { _curation_reason, ...rest } = rawPayload;
+    return invoke('egressos_dados_update_row', {
       id: Number(m[1]),
-      payload: b?.payload ?? b ?? {},
+      payload: rest,
       propagate: b?.propagate ?? false,
-    })],
+      reason: b?._curation_reason ?? _curation_reason ?? null,
+    });
+  }],
 
   [/^\/egressos-dados\/rows\/(\d+)$/, 'DELETE', (m, _b, q) =>
     invoke('egressos_dados_delete_row', {
@@ -395,6 +406,27 @@ const ROUTES = [
     invoke('hv2_link_entities', {
       parentType: b.parent_type, parentId: b.parent_id,
       childType: b.child_type, childId: b.child_id,
+    })],
+
+  [/^\/curation\/operations$/, 'GET', (_m, _b, q) =>
+    invoke('project_curation_list_operations', {
+      project: q.get('project') ?? '',
+      status: q.get('status'),
+    })],
+
+  [/^\/curation\/operations\/refresh-report$/, 'POST', (_m, _b, q) =>
+    invoke('project_curation_refresh_report', { project: q.get('project') ?? '' })],
+
+  [/^\/curation\/operations\/([^/?]+)\/mark-removal$/, 'POST', (m, _b, q) =>
+    invoke('project_curation_mark_removal', {
+      project: q.get('project') ?? '',
+      opId: decodeURIComponent(m[1]),
+    })],
+
+  [/^\/curation\/operations\/([^/?]+)$/, 'DELETE', (m, _b, q) =>
+    invoke('project_curation_undo_operation', {
+      project: q.get('project') ?? '',
+      opId: decodeURIComponent(m[1]),
     })],
 
   [/^\/horizon-v2\/curation\/operations$/, 'GET', (_m, _b, q) =>

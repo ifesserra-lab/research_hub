@@ -18,6 +18,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/009_listagens_cota.sql"),
     include_str!("../migrations/010_horizon_v2_horizon_id.sql"),
     include_str!("../migrations/011_horizon_curation_operations.sql"),
+    include_str!("../migrations/012_project_curation_operations.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -64,6 +65,7 @@ const IDEMPOTENT_TABLE_MIGRATIONS: &[(usize, &[&str])] = &[
     (8, &["ai_chat_messages"]),
     (9, &["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"]),
     (11, &["hv2_curation_operations"]),
+    (12, &["project_curation_operations"]),
 ];
 
 fn verify_and_repair_schema(conn: &Connection, current: usize) -> Result<(), AppError> {
@@ -181,8 +183,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 45,
-            "esperado 45 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations)"
+            count, 46,
+            "esperado 46 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations + 1 project_curation_operations)"
         );
     }
 

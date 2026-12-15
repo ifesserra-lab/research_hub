@@ -70,6 +70,7 @@ export default function EntityForm({
   onCancel,
   basePath = '/dashboard',
   showHorizonId = false,
+  curationSyncFields = null,
 }) {
   const [data, setData] = useState(initialData);
   const [copiedHid, setCopiedHid] = useState(false);
@@ -80,7 +81,10 @@ export default function EntityForm({
   const horizonId = typeof initialData.horizon_id === 'string' ? initialData.horizon_id.trim() : '';
   const isAdvisorshipRecord = horizonId.startsWith('advisorship:');
   const horizonEntityType = horizonId.includes(':') ? horizonId.split(':')[0] : '';
-  const etlAcceptedFields = ETL_ACCEPTED_FIELDS[horizonEntityType] || [];
+  const hasCustomCuration = Array.isArray(curationSyncFields) && curationSyncFields.length > 0;
+  const etlAcceptedFields = hasCustomCuration
+    ? curationSyncFields
+    : ETL_ACCEPTED_FIELDS[horizonEntityType] || [];
 
   useEffect(() => {
     if (!showHorizonId || !isEditing) return;
@@ -128,8 +132,8 @@ export default function EntityForm({
 
   const handleSubmit = (e) => {
     e.preventDefault();
-    if (showHorizonId && isEditing) {
-      if (isAdvisorshipRecord) {
+    if ((showHorizonId || hasCustomCuration) && isEditing) {
+      if (showHorizonId && isAdvisorshipRecord) {
         setReasonError('');
         onSubmit(data);
         return;
@@ -361,7 +365,7 @@ export default function EntityForm({
           );
         })}
       </div>
-      {showHorizonId && isEditing && !isAdvisorshipRecord && (
+      {((showHorizonId && !isAdvisorshipRecord) || hasCustomCuration) && isEditing && (
         <div className="mt-5 pt-4 border-t border-slate-200">
           <label
             htmlFor="curation-reason"

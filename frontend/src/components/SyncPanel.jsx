@@ -68,6 +68,7 @@ export function replaceBranchInGitHubUrl(rawUrl, nextBranch) {
 }
 
 export default function SyncPanel({ project = 'horizon', allowUpload = false }) {
+  const effectiveAllowUpload = allowUpload && project !== 'egressos';
   const [config, setConfig] = useState(null);
   const [url, setUrl] = useState('');
   const [repo, setRepo] = useState('');
@@ -537,14 +538,20 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                     ))}
                   </ul>
                   <a
-                    href="/horizon/curadoria"
+                    href={
+                      project === 'src'
+                        ? '/src/curadoria'
+                        : project === 'egressos_dados'
+                          ? '/egressos-dados/curadoria'
+                          : '/horizon/curadoria'
+                    }
                     className="mt-1.5 inline-block font-semibold text-amber-900 underline hover:text-amber-950"
                   >
                     Revisar em Operações de Curadoria
                   </a>
                 </div>
               )}
-              {allowUpload && message.type === 'success' && message.canRefreshBranches && (
+              {effectiveAllowUpload && message.type === 'success' && message.canRefreshBranches && (
                 <button
                   type="button"
                   onClick={() => handleLoadBranches({ silent: false })}
@@ -643,19 +650,30 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
         </div>
       </form>
 
-      {allowUpload && (
+      {project === 'egressos' && (
+        <div
+          data-testid="egressos-readonly-notice"
+          className="mt-6 p-3.5 rounded-lg border border-amber-200 bg-amber-50 text-xs text-amber-900"
+        >
+          <strong>Modo somente leitura:</strong> a pasta <code>dados/</code> do site Egressos é
+          regerada automaticamente pelo pipeline. Para corrigir dados de egressos, utilize o
+          projeto <strong>Egressos — Dados</strong>.
+        </div>
+      )}
+
+      {effectiveAllowUpload && (
         <div className="mt-8 pt-6 border-t border-slate-200">
           <h3 className="text-base font-semibold text-slate-800 mb-1">
             Envio para o GitHub
           </h3>
           <p className="text-xs text-slate-500 mb-4">
-            {project === 'egressos'
-              ? 'Configure o repositório e a pasta de destino para publicar os 21 arquivos JSON do Egressos em um único commit.'
-              : project === 'src'
-              ? 'Configure o repositório e o caminho do arquivo .json para publicar o JSON consolidado do SRC.'
-              : project === 'horizon_v2'
-              ? 'Envia apenas o arquivo de curadoria data/curation/horizon_curations.json em uma nova branch para revisão via Pull Request no horizon_etl.'
-              : 'Configure o repositório de destino para exportar a base do Horizon.'}
+            {project === 'src'
+              ? 'Envia apenas o arquivo de curadoria estado/curadoria.json em uma nova branch para revisão via Pull Request no extensoes.'
+              : project === 'egressos_dados'
+                ? 'Envia apenas o arquivo de curadoria data/curadoria.json em uma nova branch para revisão via Pull Request no egressos-dados.'
+                : project === 'horizon_v2'
+                  ? 'Envia apenas o arquivo de curadoria data/curation/horizon_curations.json em uma nova branch para revisão via Pull Request no horizon_etl.'
+                  : 'Configure o repositório de destino para exportar a base do Horizon.'}
           </p>
 
           <p className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-800">
@@ -759,10 +777,10 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
                   type="text"
                   aria-label="Caminho do arquivo"
                   placeholder={
-                    project === 'egressos'
-                      ? 'dados'
+                    project === 'egressos_dados'
+                      ? 'data/curadoria.json'
                       : project === 'src'
-                      ? 'dados/src_consolidado.json'
+                      ? 'estado/curadoria.json'
                       : project === 'horizon_v2'
                       ? 'data/curation/horizon_curations.json'
                       : 'exports/exports_canonical.zip'

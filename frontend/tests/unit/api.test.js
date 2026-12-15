@@ -164,7 +164,7 @@ describe('apiFetch SRC routing', () => {
       method: 'PUT',
       body: JSON.stringify({ titulo: 'Editada' }),
     });
-    expect(invoke).toHaveBeenCalledWith('src_update_acao', { id: 7, payload: { titulo: 'Editada' } });
+    expect(invoke).toHaveBeenCalledWith('src_update_acao', { id: 7, payload: { titulo: 'Editada' }, reason: null });
   });
 
   it('routes the forced delete as an explicit flag', async () => {
@@ -631,6 +631,7 @@ describe('apiFetch egressos-dados tables and sync routing', () => {
       id: 77,
       payload: { id: 'egresso_demo_1', cargo_atual: 'Tech Lead' },
       propagate: true,
+      reason: null,
     });
 
     invoke.mockResolvedValue({ deleted: 1, propagated_deleted: 2 });
@@ -1135,6 +1136,41 @@ describe('SEP-045 Horizon v2 curation operations routing', () => {
       sourceIds: [10, 20],
       resolvedData: { name: 'Ada' },
       reason: 'Duplicata SigPesq',
+    });
+  });
+
+  it('SEP-054: forwards _curation_reason on src_update_acao / egressos_dados_update_row and routes /curation/operations*', async () => {
+    invoke.mockResolvedValueOnce(null);
+    await apiFetch('/src/acoes/10', {
+      method: 'PUT',
+      body: JSON.stringify({ campus: 'Serra', _curation_reason: 'Campus correto' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('src_update_acao', {
+      id: 10,
+      payload: { campus: 'Serra' },
+      reason: 'Campus correto',
+    });
+
+    invoke.mockResolvedValueOnce({ items: [], counts: { total: 0 } });
+    await apiFetch('/curation/operations?project=src&status=pending');
+    expect(invoke).toHaveBeenCalledWith('project_curation_list_operations', {
+      project: 'src',
+      status: 'pending',
+    });
+
+    invoke.mockResolvedValueOnce(null);
+    await apiFetch('/curation/operations/op-1/mark-removal?project=egressos_dados', {
+      method: 'POST',
+    });
+    expect(invoke).toHaveBeenCalledWith('project_curation_mark_removal', {
+      project: 'egressos_dados',
+      opId: 'op-1',
+    });
+
+    invoke.mockResolvedValueOnce({ report_present: true });
+    await apiFetch('/curation/operations/refresh-report?project=src', { method: 'POST' });
+    expect(invoke).toHaveBeenCalledWith('project_curation_refresh_report', {
+      project: 'src',
     });
   });
 });

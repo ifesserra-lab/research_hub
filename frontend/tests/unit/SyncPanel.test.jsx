@@ -44,8 +44,10 @@ describe('SyncPanel (Download - US1)', () => {
       expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=horizon');
     });
 
-    const input = screen.getByRole('textbox', { name: /url do arquivo/i });
-    expect(input.value).toBe('https://raw.githubusercontent.com/owner/repo/main/exports_canonical.zip');
+    await waitFor(() => {
+      const input = screen.getByRole('textbox', { name: /url do arquivo/i });
+      expect(input.value).toBe('https://raw.githubusercontent.com/owner/repo/main/exports_canonical.zip');
+    });
     expect(mockOnSyncProgress).toHaveBeenCalled();
   });
 
@@ -450,7 +452,7 @@ describe('SyncPanel (Upload - US2)', () => {
     });
 
     const pathInput = screen.getByRole('textbox', { name: /caminho do arquivo/i });
-    expect(pathInput.getAttribute('placeholder')).toBe('dados/src_consolidado.json');
+    expect(pathInput.getAttribute('placeholder')).toBe('estado/curadoria.json');
 
     fireEvent.click(screen.getByRole('button', { name: /enviar para o github/i }));
 
@@ -595,13 +597,11 @@ describe('SyncPanel (Egressos - US4)', () => {
 
   afterEach(() => cleanup());
 
-  it('starts with empty fields when no config is saved and downloads + uploads the 21 JSON files', async () => {
+  it('renders egressos in read-only mode (download only, no upload controls) directing to egressos_dados (SEP-054)', async () => {
     const importedListener = vi.fn();
     window.addEventListener('egressos:imported', importedListener);
-    window.confirm = vi.fn(() => true);
 
     mockApiFetch
-      // 1. GET /github/config?project=egressos (empty when not configured)
       .mockResolvedValueOnce({
         repo: '',
         branch: '',
@@ -610,27 +610,11 @@ describe('SyncPanel (Egressos - US4)', () => {
         has_token: false,
         token_hint: null,
       })
-      // 2. POST /github/download
       .mockResolvedValueOnce({
         path: 'https://github.com/owner/egressos/tree/main/dados',
         total_files: 21,
         total_rows: 1142,
         snapshot: 'egressos-pre-import-1761156000.db',
-      })
-      // 3. GET /github/check?project=egressos
-      .mockResolvedValueOnce({
-        repo: 'owner/egressos',
-        branch: 'main',
-        path: 'dados',
-        branch_exists: true,
-        file_exists: true,
-        file_sha: 'dir_sha_1',
-      })
-      // 4. POST /github/upload
-      .mockResolvedValueOnce({
-        commit_sha: 'egressos_commit_777',
-        html_url: 'https://github.com/owner/egressos/commit/egressos_commit_777',
-        replaced: true,
       });
 
     render(<SyncPanel project="egressos" allowUpload={true} />);
@@ -639,23 +623,14 @@ describe('SyncPanel (Egressos - US4)', () => {
       expect(mockApiFetch).toHaveBeenCalledWith('/github/config?project=egressos');
     });
 
+    // Even if allowUpload=true is passed, egressos is read-only
+    expect(screen.queryByRole('button', { name: /enviar para o github/i })).toBeNull();
+    expect(screen.getByTestId('egressos-readonly-notice')).toBeDefined();
+
     const urlInput = screen.getByRole('textbox', { name: /url do arquivo/i });
-    const repoInput = screen.getByRole('textbox', { name: /repositório/i });
-    const branchInput = screen.getByRole('textbox', { name: /^branch$/i });
-    const pathInput = screen.getByRole('textbox', { name: /caminho/i });
-
-    expect(urlInput.value).toBe('');
-    expect(repoInput.value).toBe('');
-    expect(branchInput.value).toBe('main');
-    expect(pathInput.value).toBe('');
-
     fireEvent.change(urlInput, {
       target: { value: 'https://github.com/owner/egressos/tree/main/dados' },
     });
-    fireEvent.change(repoInput, { target: { value: 'owner/egressos' } });
-    fireEvent.change(pathInput, { target: { value: 'dados' } });
-
-    // Trigger download of the 21 JSON files
     fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
 
     await waitFor(() => {
@@ -670,27 +645,6 @@ describe('SyncPanel (Egressos - US4)', () => {
 
     expect(await screen.findByText(/21 arquivos json e 1\.142 registros/i)).toBeDefined();
     expect(importedListener).toHaveBeenCalledTimes(1);
-
-    // Switch to existing branch mode to test overwrite check on Egressos
-    fireEvent.click(screen.getByRole('radio', { name: /enviar na branch selecionada/i }));
-    fireEvent.click(screen.getByRole('button', { name: /enviar para o github/i }));
-
-    await waitFor(() => {
-      expect(mockApiFetch).toHaveBeenCalledWith('/github/check?project=egressos');
-      expect(mockApiFetch).toHaveBeenCalledWith('/github/upload', {
-        method: 'POST',
-        body: JSON.stringify({
-          project: 'egressos',
-          confirmOverwrite: true,
-          createNewBranch: false,
-          baseBranch: 'main',
-          newBranch: null,
-          targetBranch: 'main',
-        }),
-      });
-    });
-
-    expect(await screen.findByText(/enviado com sucesso/i)).toBeDefined();
     window.removeEventListener('egressos:imported', importedListener);
   });
 

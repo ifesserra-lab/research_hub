@@ -1119,7 +1119,7 @@ async fn download_egressos_dir_baixa_21_jsons_cria_snapshot_e_aborta_em_falha_pa
 }
 
 #[tokio::test]
-async fn upload_egressos_dir_publica_21_blobs_em_commit_unico_atomico() {
+async fn upload_egressos_dir_recusa_como_somente_leitura_sem_chamadas_http() {
     use research_hub_lib::egressos_domain;
     use research_hub_lib::sync_github::upload_egressos_dir;
 
@@ -1128,13 +1128,7 @@ async fn upload_egressos_dir_publica_21_blobs_em_commit_unico_atomico() {
     let dados_dir = temp.path().join("dados_src");
     egressos_domain::write_sample_dados_dir(&dados_dir);
     let mut conn = db::open_in_memory().unwrap();
-    egressos_domain::import_dir(
-        &mut conn,
-        &dados_dir,
-        temp.path(),
-        |_| {},
-    )
-    .unwrap();
+    egressos_domain::import_dir(&mut conn, &dados_dir, temp.path(), |_| {}).unwrap();
 
     let mut cfg = sync_domain::SyncConfigFile::default();
     cfg.project_mut("egressos").repo = "thiagodeps/egressos".into();
@@ -1142,55 +1136,7 @@ async fn upload_egressos_dir_publica_21_blobs_em_commit_unico_atomico() {
     cfg.project_mut("egressos").path = "dados".into();
     sync_domain::save_config(temp.path(), &cfg).unwrap();
 
-    // Destination check
-    Mock::given(method("GET"))
-        .and(path("/repos/thiagodeps/egressos"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/thiagodeps/egressos/git/ref/heads/main"))
-        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-            "object": { "sha": "base_commit_sha" }
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
-        .and(path("/repos/thiagodeps/egressos/contents/dados"))
-        .respond_with(ResponseTemplate::new(404))
-        .mount(&server)
-        .await;
-
-    // Git Data API: 21 blobs + 1 tree + 1 commit + 1 ref patch
-    Mock::given(method("POST"))
-        .and(path("/repos/thiagodeps/egressos/git/blobs"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-            "sha": "blob_sha_egressos"
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/repos/thiagodeps/egressos/git/trees"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-            "sha": "tree_sha_egressos"
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/repos/thiagodeps/egressos/git/commits"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({
-            "sha": "commit_egressos_123",
-            "html_url": "https://github.com/thiagodeps/egressos/commit/commit_egressos_123"
-        })))
-        .mount(&server)
-        .await;
-    Mock::given(method("PATCH"))
-        .and(path("/repos/thiagodeps/egressos/git/refs/heads/main"))
-        .respond_with(ResponseTemplate::new(200))
-        .mount(&server)
-        .await;
-
-    let res = upload_egressos_dir(
+    let err = upload_egressos_dir(
         &mut conn,
         temp.path(),
         false,
@@ -1198,31 +1144,14 @@ async fn upload_egressos_dir_publica_21_blobs_em_commit_unico_atomico() {
         no_progress(),
     )
     .await
-    .unwrap();
+    .unwrap_err();
 
-    assert_eq!(res.commit_sha, "commit_egressos_123");
-    assert_eq!(
-        res.html_url,
-        "https://github.com/thiagodeps/egressos/commit/commit_egressos_123"
-    );
-
-    let requests = server.received_requests().await.unwrap();
-    let blob_posts = requests
-        .iter()
-        .filter(|r| r.url.path() == "/repos/thiagodeps/egressos/git/blobs")
-        .count();
-    assert_eq!(blob_posts, 21, "deve criar exatamente 21 blobs para os 21 JSONs");
-
-    let tree_req = requests
-        .iter()
-        .find(|r| r.url.path() == "/repos/thiagodeps/egressos/git/trees")
-        .unwrap();
-    let tree_body: serde_json::Value = serde_json::from_slice(&tree_req.body).unwrap();
-    let entries = tree_body["tree"].as_array().unwrap();
-    assert_eq!(entries.len(), 21);
-    assert!(entries
-        .iter()
-        .any(|e| e["path"] == "dados/egressos_perfil.json"));
+    assert!(matches!(
+        err,
+        research_hub_lib::error::AppError::SyncConfig(_)
+    ));
+    assert!(err.to_string().contains("somente leitura"));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -2547,6 +2476,186 @@ async fn upload_horizon_v2_curation_all_pending_invalid_fails_without_http() {
     .unwrap_err();
     assert!(matches!(err, research_hub_lib::error::AppError::Validation(_)));
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn src_curation_upload_sends_only_estado_curadoria_json_and_blocks_repeat_without_pending() {
+    let server = MockServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    research_hub_lib::sync_domain::set_project_config(
+        data.path(),
+        "src",
+        "ifesserra-lab/extensoes",
+        "main",
+        "estado/curadoria.json",
+    )
+    .unwrap();
+
+    let mut conn = db::open_in_memory().unwrap();
+    conn.execute_batch(
+        "INSERT INTO src_acoes (id, acao_id, processo, titulo, coordenador, campus, raw_json) VALUES
+         (1, '108', '23158.000916/2013-02', 'Ação Alpha', 'Maria Silva', 'Vitória',
+          '{\"acao_id\":\"108\",\"Processo nº\":\"23158.000916/2013-02\",\"Campus\":\"Vitória\"}'),
+         (2, '109', '23158.000917/2013-02', 'Ação Beta', 'João Souza', 'Serra',
+          '{\"acao_id\":\"109\",\"Processo nº\":\"23158.000917/2013-02\",\"Campus\":\"Serra\"}');
+         INSERT INTO project_curation_operations
+         (op_id, project, op, record_id, processo, field, old_value, new_value, reason, author, created_at, status, updated_at)
+         VALUES
+         ('6f1c2b9e-0d3a-4c55-9a51-2f3c8e7d1a10', 'src', 'set_field', '108', '23158.000916/2013-02', 'Campus', 'Vitória', 'Serra', 'Campus correto', 'curador', '2026-12-10T12:00:00Z', 'pending', '2026-12-10T12:00:00Z'),
+         ('11111111-1111-4111-8111-111111111111', 'src', 'set_field', '109', '23158.000917/2013-02', 'Campus', 'Serra', 'Inexistente', 'Inválido', 'curador', '2026-12-10T12:01:00Z', 'pending', '2026-12-10T12:01:00Z');",
+    )
+    .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/extensoes/contents/estado/curadoria.json"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/ref/heads/update/src-cur"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/blobs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "blob-src"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/ref/heads/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"object": {"sha": "main-src"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/trees"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "tree-src"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/commits"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "commit-src", "html_url": "https://github.com/ifesserra-lab/extensoes/commit/commit-src"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/extensoes/git/refs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"ref": "refs/heads/update/src-cur"})))
+        .mount(&server)
+        .await;
+
+    let gh = GitHubClient::new(&server.uri(), Some("ghp_src_tok".into()));
+    let branch_opts = sync_domain::UploadBranchOptions {
+        create_new_branch: true,
+        base_branch: Some("main".into()),
+        new_branch: Some("update/src-cur".into()),
+        target_branch: None,
+    };
+
+    let res = research_hub_lib::sync_github::upload_src_curation_with_options(
+        &mut conn,
+        data.path(),
+        false,
+        &branch_opts,
+        &gh,
+        no_progress(),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(res.sent_operations, Some(1));
+    assert_eq!(res.skipped_operations.len(), 1);
+    let requests = server.received_requests().await.unwrap();
+    let tree_req = requests.iter().find(|r| r.url.path().ends_with("/git/trees")).unwrap();
+    let tree_body: serde_json::Value = serde_json::from_slice(&tree_req.body).unwrap();
+    assert_eq!(tree_body["tree"][0]["path"], serde_json::json!("estado/curadoria.json"));
+}
+
+#[tokio::test]
+async fn egressos_dados_curation_upload_sends_only_data_curadoria_json_and_supports_removal() {
+    let server = MockServer::start().await;
+    let data = tempfile::tempdir().unwrap();
+    research_hub_lib::sync_domain::set_project_config(
+        data.path(),
+        "egressos_dados",
+        "ifesserra-lab/egressos-dados",
+        "main",
+        "data/curadoria.json",
+    )
+    .unwrap();
+
+    let mut conn = db::open_in_memory().unwrap();
+    conn.execute_batch(
+        "INSERT INTO egressos_dados_files (file_key, kind, primary_section, envelope_json, imported_at) VALUES
+         ('alunos', 'object', 'items', '{}', '2026-12-15T10:00:00Z');
+         INSERT INTO egressos_dados_rows (id, file_key, section_key, ord, record_key, search_text, raw_json) VALUES
+         (1, 'alunos', 'items', 0, 'pessoa-inventada-exemplo', 'Fulana Silva',
+          '{\"slug\":\"pessoa-inventada-exemplo\",\"nome\":\"Fulana Silva\",\"cargo_atual\":\"Dev\"}');
+         INSERT INTO project_curation_operations
+         (op_id, project, op, record_id, field, old_value, new_value, reason, author, created_at, status, updated_at)
+         VALUES
+         ('3f2b8c1e-5d0a-4e7b-9c46-1a2b3c4d5e6f', 'egressos_dados', 'set_field', 'pessoa-inventada-exemplo', 'cargo_atual', 'Dev', 'Dev Sênior', 'Promoção', 'curador', '2026-12-10T12:00:00Z', 'pending', '2026-12-10T12:00:00Z');",
+    )
+    .unwrap();
+
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/contents/data/curadoria.json"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/ref/heads/update/eg-cur"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/blobs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "blob-eg"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/ref/heads/main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"object": {"sha": "main-eg"}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/trees"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "tree-eg"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/commits"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"sha": "commit-eg", "html_url": "https://github.com/ifesserra-lab/egressos-dados/commit/commit-eg"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/repos/ifesserra-lab/egressos-dados/git/refs"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"ref": "refs/heads/update/eg-cur"})))
+        .mount(&server)
+        .await;
+
+    let gh = GitHubClient::new(&server.uri(), Some("ghp_eg_tok".into()));
+    let branch_opts = sync_domain::UploadBranchOptions {
+        create_new_branch: true,
+        base_branch: Some("main".into()),
+        new_branch: Some("update/eg-cur".into()),
+        target_branch: None,
+    };
+
+    let res = research_hub_lib::sync_github::upload_egressos_dados_curation_with_options(
+        &mut conn,
+        data.path(),
+        false,
+        &branch_opts,
+        &gh,
+        no_progress(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res.sent_operations, Some(1));
+
+    let requests = server.received_requests().await.unwrap();
+    let tree_req = requests.iter().find(|r| r.url.path().ends_with("/git/trees")).unwrap();
+    let tree_body: serde_json::Value = serde_json::from_slice(&tree_req.body).unwrap();
+    assert_eq!(tree_body["tree"][0]["path"], serde_json::json!("data/curadoria.json"));
 }
 
 

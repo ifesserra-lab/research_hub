@@ -1193,11 +1193,26 @@ pub async fn download_and_import(
         "src" => {
             let text = std::fs::read_to_string(&temp_path)?;
             let mut conn_ref = conn;
-            crate::src_domain::import(&mut conn_ref, &text, data_dir)
-                .and_then(|summary| {
+            let import_res = crate::src_domain::import(&mut conn_ref, &text, data_dir);
+            match import_res {
+                Ok(summary) => {
+                    // Reconciliação não bloqueante do relatório público + reaplicação de operações abertas (SEP-054).
+                    let report_summary =
+                        refresh_src_curation_report(conn_ref, None, client).await.ok();
+                    let _ = crate::project_curation::reapply_src_open_operations(conn_ref);
                     serde_json::to_value(summary)
+                        .map(|mut val| {
+                            if let (Some(obj), Some(rep)) = (val.as_object_mut(), report_summary) {
+                                if let Ok(rep_val) = serde_json::to_value(rep) {
+                                    obj.insert("curation_report".to_string(), rep_val);
+                                }
+                            }
+                            val
+                        })
                         .map_err(|e| AppError::Internal(format!("resumo ilegível: {e}")))
-                })
+                }
+                Err(e) => Err(e),
+            }
         }
         _ => unreachable!("projeto validado acima"),
     };
@@ -1316,7 +1331,9 @@ pub async fn upload_horizon_export_with_options(
     }
 
     let message = if project == "src" {
-        "Export consolidado SRC ResearchHub"
+        "Atualização de curadoria Extensões (estado/curadoria.json)"
+    } else if project == "egressos_dados" {
+        "Atualização de curadoria Egressos-Dados (data/curadoria.json)"
     } else if project == "horizon_v2" {
         "Atualização de curadoria Horizon (horizon_curations.json)"
     } else {
@@ -1593,6 +1610,358 @@ pub async fn upload_horizon_v2_curation_with_options(
     Ok(res)
 }
 
+/// Envio exclusivo de `estado/curadoria.json` do projeto `src` (`extensoes`) via nova branch/PR (SEP-054 / Issue #17).
+pub async fn upload_src_curation_with_options(
+    conn: &mut rusqlite::Connection,
+    data_dir: &Path,
+    confirm_overwrite: bool,
+    branch_options: &crate::sync_domain::UploadBranchOptions,
+    client: &GitHubClient,
+    on_progress: OnProgress<'_>,
+) -> Result<UploadResult, AppError> {
+    crate::sync_domain::check_upload_allowed("src")?;
+
+    let local_ops = crate::project_curation::load_project_operations_chronological(conn, "src")?;
+    if !local_ops.iter().any(|op| op.status == "pending") {
+        return Err(AppError::Validation(
+            "Não há operações de curadoria pendentes para enviar ao repositório extensoes."
+                .into(),
+        ));
+    }
+
+    let (valid_pending, skipped_invalid) =
+        crate::project_curation::partition_src_pending_for_upload(conn, &local_ops);
+    if valid_pending.is_empty() {
+        let reasons: Vec<String> = skipped_invalid
+            .iter()
+            .map(|s| format!("- {}: {}", s.summary, s.reason))
+            .collect();
+        return Err(AppError::Validation(format!(
+            "Nenhuma operação pendente válida para envio ao repositório extensoes:\n{}",
+            reasons.join("\n")
+        )));
+    }
+    let valid_ids: Vec<String> = valid_pending.iter().map(|op| op.op_id.clone()).collect();
+
+    let file = crate::sync_domain::load_config(data_dir)?;
+    let cfg = crate::sync_domain::effective_project_config("src", &file);
+    if cfg.repo.is_empty() || cfg.branch.is_empty() {
+        return Err(AppError::SyncConfig(
+            "Destino não configurado para o projeto Extensões (SRC).".into(),
+        ));
+    }
+    let target_path = crate::sync_domain::DEFAULT_SRC_CURATION_PATH;
+    let (owner, repo) = cfg
+        .repo
+        .split_once('/')
+        .ok_or_else(|| {
+            AppError::SyncConfig("Repositório deve estar no formato 'owner/name'.".into())
+        })?;
+    let plan = branch_options.resolve("src", &cfg.branch)?;
+
+    let remote_bytes = client
+        .fetch_file_bytes(owner, repo, &plan.base_branch, target_path)
+        .await?;
+    let payload_bytes = crate::project_curation::build_src_curations_json(
+        &valid_pending,
+        remote_bytes.as_deref(),
+    )?;
+
+    if payload_bytes.len() > client.max_bytes {
+        return Err(AppError::TooLarge {
+            limit_bytes: client.max_bytes,
+        });
+    }
+
+    let message = "Atualização de curadoria Extensões (estado/curadoria.json)";
+    let mut res = if plan.create_new_branch {
+        client
+            .upload_file_with_branch(
+                owner,
+                repo,
+                &plan.base_branch,
+                &plan.publish_branch,
+                true,
+                target_path,
+                payload_bytes,
+                message,
+                "src",
+                on_progress,
+            )
+            .await?
+    } else {
+        let dest_info = client
+            .check_destination(owner, repo, &plan.publish_branch, target_path)
+            .await?;
+        if !dest_info.branch_exists && branch_options.target_branch.is_some() {
+            client
+                .upload_file_with_branch(
+                    owner,
+                    repo,
+                    &plan.base_branch,
+                    &plan.publish_branch,
+                    true,
+                    target_path,
+                    payload_bytes,
+                    message,
+                    "src",
+                    on_progress,
+                )
+                .await?
+        } else {
+            if dest_info.file_exists {
+                let current_sha = dest_info.file_sha.as_deref().unwrap_or_default();
+                let new_sha = crate::sync_domain::git_blob_sha(&payload_bytes);
+                if current_sha != new_sha && !confirm_overwrite {
+                    return Err(AppError::Conflict(
+                        "O arquivo estado/curadoria.json já existe no repositório com conteúdo diferente. Confirme a sobrescrita para prosseguir."
+                            .into(),
+                    ));
+                }
+            }
+            let mut r = client
+                .upload_file_with_branch(
+                    owner,
+                    repo,
+                    &plan.publish_branch,
+                    &plan.publish_branch,
+                    false,
+                    target_path,
+                    payload_bytes,
+                    message,
+                    "src",
+                    on_progress,
+                )
+                .await?;
+            r.replaced = dest_info.file_exists;
+            r
+        }
+    };
+
+    let promoted =
+        crate::project_curation::mark_project_operations_sent(conn, "src", &valid_ids)?;
+    res.sent_operations = Some(promoted);
+    res.skipped_operations = skipped_invalid;
+    Ok(res)
+}
+
+/// Envio exclusivo de `data/curadoria.json` do projeto `egressos_dados` via nova branch/PR (SEP-054 / Issue #17).
+pub async fn upload_egressos_dados_curation_with_options(
+    conn: &mut rusqlite::Connection,
+    data_dir: &Path,
+    confirm_overwrite: bool,
+    branch_options: &crate::sync_domain::UploadBranchOptions,
+    client: &GitHubClient,
+    on_progress: OnProgress<'_>,
+) -> Result<UploadResult, AppError> {
+    crate::sync_domain::check_upload_allowed("egressos_dados")?;
+
+    let local_ops =
+        crate::project_curation::load_project_operations_chronological(conn, "egressos_dados")?;
+    let has_pending_or_removal = local_ops
+        .iter()
+        .any(|op| op.status == "pending" || op.status == "pending_removal");
+    if !has_pending_or_removal {
+        return Err(AppError::Validation(
+            "Não há operações de curadoria pendentes ou marcadas para remoção no Egressos — Dados."
+                .into(),
+        ));
+    }
+
+    let (valid_pending, removal_ids, skipped_invalid) =
+        crate::project_curation::partition_egressos_dados_pending_for_upload(conn, &local_ops)?;
+    if valid_pending.is_empty() && removal_ids.is_empty() {
+        let reasons: Vec<String> = skipped_invalid
+            .iter()
+            .map(|s| format!("- {}: {}", s.summary, s.reason))
+            .collect();
+        return Err(AppError::Validation(format!(
+            "Nenhuma operação pendente válida para envio ao repositório egressos-dados:\n{}",
+            reasons.join("\n")
+        )));
+    }
+    let valid_ids: Vec<String> = valid_pending.iter().map(|op| op.op_id.clone()).collect();
+
+    let file = crate::sync_domain::load_config(data_dir)?;
+    let cfg = crate::sync_domain::effective_project_config("egressos_dados", &file);
+    if cfg.repo.is_empty() || cfg.branch.is_empty() {
+        return Err(AppError::SyncConfig(
+            "Destino não configurado para o projeto Egressos — Dados.".into(),
+        ));
+    }
+    let target_path = crate::sync_domain::DEFAULT_EGRESSOS_DADOS_CURATION_PATH;
+    let (owner, repo) = cfg
+        .repo
+        .split_once('/')
+        .ok_or_else(|| {
+            AppError::SyncConfig("Repositório deve estar no formato 'owner/name'.".into())
+        })?;
+    let plan = branch_options.resolve("egressos_dados", &cfg.branch)?;
+
+    let remote_bytes = client
+        .fetch_file_bytes(owner, repo, &plan.base_branch, target_path)
+        .await?;
+    let payload_bytes = crate::project_curation::build_egressos_dados_curations_json(
+        &valid_pending,
+        &removal_ids,
+        remote_bytes.as_deref(),
+    )?;
+
+    if payload_bytes.len() > client.max_bytes {
+        return Err(AppError::TooLarge {
+            limit_bytes: client.max_bytes,
+        });
+    }
+
+    let message = "Atualização de curadoria Egressos-Dados (data/curadoria.json)";
+    let mut res = if plan.create_new_branch {
+        client
+            .upload_file_with_branch(
+                owner,
+                repo,
+                &plan.base_branch,
+                &plan.publish_branch,
+                true,
+                target_path,
+                payload_bytes,
+                message,
+                "egressos_dados",
+                on_progress,
+            )
+            .await?
+    } else {
+        let dest_info = client
+            .check_destination(owner, repo, &plan.publish_branch, target_path)
+            .await?;
+        if !dest_info.branch_exists && branch_options.target_branch.is_some() {
+            client
+                .upload_file_with_branch(
+                    owner,
+                    repo,
+                    &plan.base_branch,
+                    &plan.publish_branch,
+                    true,
+                    target_path,
+                    payload_bytes,
+                    message,
+                    "egressos_dados",
+                    on_progress,
+                )
+                .await?
+        } else {
+            if dest_info.file_exists {
+                let current_sha = dest_info.file_sha.as_deref().unwrap_or_default();
+                let new_sha = crate::sync_domain::git_blob_sha(&payload_bytes);
+                if current_sha != new_sha && !confirm_overwrite {
+                    return Err(AppError::Conflict(
+                        "O arquivo data/curadoria.json já existe no repositório com conteúdo diferente. Confirme a sobrescrita para prosseguir."
+                            .into(),
+                    ));
+                }
+            }
+            let mut r = client
+                .upload_file_with_branch(
+                    owner,
+                    repo,
+                    &plan.publish_branch,
+                    &plan.publish_branch,
+                    false,
+                    target_path,
+                    payload_bytes,
+                    message,
+                    "egressos_dados",
+                    on_progress,
+                )
+                .await?;
+            r.replaced = dest_info.file_exists;
+            r
+        }
+    };
+
+    let promoted = crate::project_curation::mark_project_operations_sent(
+        conn,
+        "egressos_dados",
+        &valid_ids,
+    )?;
+    let removed = crate::project_curation::delete_project_operations_by_ids(
+        conn,
+        "egressos_dados",
+        &removal_ids,
+    )?;
+    res.sent_operations = Some(promoted + removed);
+    res.skipped_operations = skipped_invalid;
+    Ok(res)
+}
+
+/// Busca e reconcilia o relatório público do `extensoes` (`curadoria_relatorio.json`),
+/// reaplicando operações abertas (`pending`, `sent`, `conflict`) na base local `src_acoes`.
+pub async fn refresh_src_curation_report(
+    conn: &mut rusqlite::Connection,
+    report_url: Option<&str>,
+    client: &GitHubClient,
+) -> Result<crate::project_curation::ProjectReportReconcileSummary, AppError> {
+    let url = report_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(crate::sync_domain::DEFAULT_SRC_REPORT_URL);
+    let resp = client.http.get(url).send().await.map_err(network_error)?;
+    if resp.status().as_u16() == 404 {
+        return Ok(crate::project_curation::ProjectReportReconcileSummary::default());
+    }
+    if !resp.status().is_success() {
+        return Err(client.api_error(resp).await);
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::Network(format!("falha ao ler relatório do SRC: {e}")))?;
+    let mut summary = crate::project_curation::reconcile_src_report(conn, Some(&bytes))?;
+    let (reapplied, reapply_skipped) =
+        crate::project_curation::reapply_src_open_operations(conn)?;
+    summary.reapplied = reapplied;
+    summary.reapply_skipped = reapply_skipped;
+    Ok(summary)
+}
+
+/// Busca e reconcilia `data/curadoria_relatorio.json` no repositório `egressos-dados`,
+/// reaplicando operações abertas (`pending`, `sent`, `conflict`) na base local.
+pub async fn refresh_egressos_dados_curation_report(
+    conn: &mut rusqlite::Connection,
+    data_dir: &Path,
+    branch_override: Option<&str>,
+    client: &GitHubClient,
+) -> Result<crate::project_curation::ProjectReportReconcileSummary, AppError> {
+    let file = crate::sync_domain::load_config(data_dir)?;
+    let cfg = crate::sync_domain::effective_project_config("egressos_dados", &file);
+    if cfg.repo.is_empty() {
+        return Ok(crate::project_curation::ProjectReportReconcileSummary::default());
+    }
+    let (owner, repo) = cfg
+        .repo
+        .split_once('/')
+        .ok_or_else(|| {
+            AppError::SyncConfig("Repositório deve estar no formato 'owner/name'.".into())
+        })?;
+    let reference = branch_override
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(if cfg.branch.is_empty() {
+            "main"
+        } else {
+            cfg.branch.as_str()
+        });
+    let bytes = client
+        .fetch_file_bytes(owner, repo, reference, "data/curadoria_relatorio.json")
+        .await?;
+    let mut summary =
+        crate::project_curation::reconcile_egressos_dados_report(conn, bytes.as_deref())?;
+    let (reapplied, reapply_skipped) =
+        crate::project_curation::reapply_egressos_dados_open_operations(conn)?;
+    summary.reapplied = reapplied;
+    summary.reapply_skipped = reapply_skipped;
+    Ok(summary)
+}
+
 /// Baixa os 21 arquivos `.json` da pasta `dados/` do Egressos no GitHub,
 /// valida-os atomicamente, cria snapshot `egressos-pre-import-*` e importa
 /// na base local (`SEP-035`, `FR-011`).
@@ -1861,6 +2230,10 @@ pub async fn download_egressos_dados_repo(
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     let mut summary = import_res?;
+    // Reconciliação não bloqueante do relatório interno + reaplicação de operações abertas (SEP-054).
+    let _ = refresh_egressos_dados_curation_report(conn, data_dir, Some(&source.reference), client)
+        .await;
+    let _ = crate::project_curation::reapply_egressos_dados_open_operations(conn);
     summary.path = if clean_dir.is_empty() {
         format!(
             "https://github.com/{}/{}/tree/{}",

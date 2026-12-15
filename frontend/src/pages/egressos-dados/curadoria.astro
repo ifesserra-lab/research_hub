@@ -1,0 +1,13 @@
+---
+import EgressosDadosDashboard from '../../layouts/EgressosDadosDashboard.astro';
+import ProjectCurationOperationsPage from '../../components/ProjectCurationOperationsPage.jsx';
+---
+
+<EgressosDadosDashboard>
+  <ProjectCurationOperationsPage
+    client:load
+    project="egressos_dados"
+    title="Operações de Curadoria (Egressos — Dados)"
+    backHref="/egressos-dados"
+  />
+</EgressosDadosDashboard>

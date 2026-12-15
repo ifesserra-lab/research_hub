@@ -37,7 +37,7 @@ import AnalyticsDashboard from '../../components/AnalyticsDashboard.jsx';
 
   <AnalyticsDashboard client:load endpoint="/egressos/analytics" />
   <EgressosDataControl client:load />
-  <SyncPanel client:load project="egressos" allowUpload={true} />
+  <SyncPanel client:load project="egressos" allowUpload={false} />
 
   <script>
     import { apiFetch } from '../../services/api.js';

@@ -219,11 +219,22 @@ export default function SrcAcoesPage() {
 
       {editingItem && (
         <div onChangeCapture={() => setDirty(true)}>
+          <div
+            data-testid="src-curation-fields-notice"
+            className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+          >
+            Campos sincronizáveis com o repositório <code>extensoes</code>:{' '}
+            <span className="font-mono font-semibold">
+              Campus, Coordenador(a), Natureza, Tipo ação, Grande área conhecimento, Área temática principal
+            </span>
+            . Outros campos atualizam apenas a base local (sem exigir motivo).
+          </div>
           <EntityForm
             // SEP-031 B-01: outra ação (ou "Novo Registro") recria o formulário.
             key={`acao-${editingItem.id ?? 'novo'}`}
             initialData={editingItem}
             fields={FIELDS}
+            curationSyncFields={['campus', 'coordenador', 'natureza', 'tipo', 'grande_area', 'area_tematica']}
             onSubmit={handleSave}
             onCancel={() => {
               setEditingItem(null);
