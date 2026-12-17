@@ -36,12 +36,15 @@ describe('B-01 — o formulário mostra e grava o registro aberto', () => {
     render(<EntityPage entity="researchers" columns={['id', 'name']} fields={FIELDS} />);
     await waitFor(() => expect(rowOf('Ana')).toBeTruthy());
 
-    fireEvent.click(within(rowOf('Ana')).getByText('Visualizar'));
+    fireEvent.click(within(rowOf('Ana')).getByRole('button', { name: 'Ana' }));
     expect(screen.getByDisplayValue('Ana')).toBeTruthy();
 
-    fireEvent.click(within(rowOf('Bia')).getByText('Visualizar'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Listagem' }));
+    fireEvent.click(within(rowOf('Bia')).getByRole('button', { name: 'Bia' }));
     expect(screen.queryByDisplayValue('Ana')).toBeNull();
     expect(screen.getByDisplayValue('Bia')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Ana' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Bia' })).toBeTruthy();
 
     fireEvent.click(screen.getByText('Salvar'));
     await waitFor(() =>
@@ -51,15 +54,55 @@ describe('B-01 — o formulário mostra e grava o registro aberto', () => {
     expect(JSON.parse(put[1].body)).toMatchObject({ id: 2, name: 'Bia' });
   });
 
-  it('"Novo Registro" depois de abrir um registro começa vazio', async () => {
+  it('"Novo Registro" depois de abrir um registro começa vazio em sua própria aba', async () => {
     apiFetch.mockResolvedValue(page([{ id: 1, name: 'Ana' }]));
     render(<EntityPage entity="researchers" columns={['id', 'name']} fields={FIELDS} />);
     await waitFor(() => expect(rowOf('Ana')).toBeTruthy());
 
-    fireEvent.click(within(rowOf('Ana')).getByText('Visualizar'));
+    fireEvent.click(within(rowOf('Ana')).getByRole('button', { name: 'Ana' }));
     fireEvent.click(screen.getByText('Novo Registro'));
     expect(screen.queryByDisplayValue('Ana')).toBeNull();
     expect(screen.getByText('Criar')).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Novo Registro' })).toBeTruthy();
+  });
+
+  it('deduplica aba ao clicar no mesmo registro, preserva busca na Listagem, confirma fechamento sujo e fecha aba ao deletar', async () => {
+    let items = [{ id: 1, name: 'Ana' }, { id: 2, name: 'Bia' }];
+    apiFetch.mockImplementation(async (url, opts = {}) => {
+      if (opts.method === 'DELETE') {
+        items = items.filter((i) => i.id !== 1);
+        return {};
+      }
+      return page(items);
+    });
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+
+    render(<EntityPage entity="researchers" columns={['id', 'name']} fields={FIELDS} />);
+    await waitFor(() => expect(rowOf('Ana')).toBeTruthy());
+
+    const searchInput = screen.getByPlaceholderText('Buscar registro...');
+    fireEvent.change(searchInput, { target: { value: 'An' } });
+
+    fireEvent.click(within(rowOf('Ana')).getByRole('button', { name: 'Ana' }));
+    expect(screen.getAllByRole('tab', { name: 'Ana' })).toHaveLength(1);
+
+    // Alteração não salva bloqueia fechamento quando confirm retorna false
+    fireEvent.change(screen.getByDisplayValue('Ana'), { target: { value: 'Ana Editada' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Fechar aba Ana' }));
+    expect(confirmSpy).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('tab', { name: /Ana/ })).toBeTruthy();
+
+    // Voltar para Listagem preserva o termo de busca e clicar em Ana novamente não duplica a aba
+    fireEvent.click(screen.getByRole('tab', { name: 'Listagem' }));
+    expect(screen.getByPlaceholderText('Buscar registro...').value).toBe('An');
+    fireEvent.click(within(rowOf('Ana')).getByRole('button', { name: 'Ana' }));
+    expect(screen.getAllByRole('tab', { name: /Ana/ })).toHaveLength(1);
+
+    // Deletar na Listagem fecha automaticamente a aba aberta de Ana
+    fireEvent.click(screen.getByRole('tab', { name: 'Listagem' }));
+    fireEvent.click(within(rowOf('Ana')).getByText('Deletar'));
+    await waitFor(() => expect(screen.queryByRole('tab', { name: /Ana/ })).toBeNull());
+    confirmSpy.mockRestore();
   });
 });
 

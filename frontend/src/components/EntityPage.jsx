@@ -6,6 +6,9 @@ import EntityForm from './EntityForm';
 import TableAnalyticsPanel from './TableAnalyticsPanel';
 import FilterBuilderBar, { serializeFilterSpec } from './FilterBuilderBar';
 import CustomChartModal from './CustomChartModal';
+import RecordTabsBar from './RecordTabsBar';
+import useRecordTabs from '../hooks/useRecordTabs';
+import { getPrimaryClickColumn } from '../utils/compactColumns';
 
 export default function EntityPage({ entity, columns, fields, apiPrefix = '', basePath = '/dashboard' }) {
   const [data, setData] = useState([]);
@@ -18,7 +21,19 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
   const [filterSpec, setFilterSpec] = useState({ logic: 'and', rules: [] });
   const [chartModalOpen, setChartModalOpen] = useState(false);
   const [forceOpenAnalytics, setForceOpenAnalytics] = useState(0);
-  const [editingItem, setEditingItem] = useState(null);
+  const primaryCol = getPrimaryClickColumn(columns, columns);
+  const {
+    tabs,
+    activeTabKey,
+    activeTab,
+    openTab,
+    openNewTab,
+    activateTab,
+    markDirty,
+    updateTab,
+    closeTab,
+    closeByRecordId,
+  } = useRecordTabs({ primaryCol });
   const limit = 50;
   
   const totalPages = Math.max(1, Math.ceil(total / limit));
@@ -82,32 +97,35 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
       // Fetch and open item
       apiFetch(`${apiPrefix}/${entity}/${openId}`, { headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }})
         .then(res => {
-          if (res && res.id) setEditingItem(res);
+          if (res && res.id) openTab(res);
         })
         .catch(err => console.error("Could not load deep link:", err));
     }
-  }, [entity, apiPrefix]);
+  }, [entity, apiPrefix, openTab]);
 
-  const handleSave = async (payload) => {
+  const handleSave = async (tab, payload) => {
     try {
-      // Whether this is an edit depends on the record we opened the form
-      // with, not on whatever the (editable) id field in the payload holds —
-      // a blank id on a new record must never be compared against itself.
-      const isEditing = editingItem?.id !== undefined && editingItem?.id !== null;
+      const targetId = tab?.recordId ?? tab?.item?.id;
+      const isEditing = targetId !== undefined && targetId !== null;
       if (isEditing) {
-        await apiFetch(`${apiPrefix}/${entity}/${editingItem.id}`, {
+        await apiFetch(`${apiPrefix}/${entity}/${targetId}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
           headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
         });
+        updateTab(tab.tabKey, { ...tab.item, ...payload, id: targetId });
       } else {
-        await apiFetch(`${apiPrefix}/${entity}`, {
+        const created = await apiFetch(`${apiPrefix}/${entity}`, {
           method: 'POST',
           body: JSON.stringify(payload),
           headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
         });
+        if (created && created.id !== undefined && created.id !== null) {
+          updateTab(tab.tabKey, created);
+        } else {
+          closeTab(tab.tabKey, { force: true });
+        }
       }
-      setEditingItem(null);
       loadData();
     } catch (e) {
       alert(e.message);
@@ -120,6 +138,7 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
         method: 'DELETE',
         headers: { Authorization: `Bearer ${localStorage.getItem('token')}` }
       });
+      closeByRecordId(id);
       loadData();
     } catch (e) {
       alert(e.message);
@@ -179,27 +198,39 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
             className="w-full sm:w-64 px-4 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-500"
           />
           <button 
-            onClick={() => setEditingItem({})}
+            type="button"
+            onClick={openNewTab}
             className="whitespace-nowrap px-4 py-2 text-sm font-medium text-white bg-indigo-600 rounded-md hover:bg-indigo-700 focus:outline-none focus:ring-2 focus:ring-indigo-500 transition-colors"
           >
             Novo Registro
           </button>
         </div>
       </div>
-      
-      {editingItem && (
-        <EntityForm 
-          // B-01: outro registro (ou "Novo Registro") recria o formulário, que
-          // senão manteria os valores do registro aberto antes.
-          key={editingItem.id ?? 'novo'}
-          initialData={editingItem} 
-          fields={fields} 
-          basePath={basePath}
-          showHorizonId={apiPrefix === '/horizon-v2'}
-          onSubmit={handleSave} 
-          onCancel={() => setEditingItem(null)} 
-        />
+
+      <RecordTabsBar
+        tabs={tabs}
+        activeTabKey={activeTabKey}
+        onSelectTab={activateTab}
+        onCloseTab={closeTab}
+      />
+
+      {activeTab && (
+        <div onChangeCapture={() => markDirty(activeTab.tabKey, true)}>
+          <EntityForm 
+            // B-01: outro registro (ou "Novo Registro") recria o formulário, que
+            // senão manteria os valores do registro aberto antes.
+            key={activeTab.tabKey}
+            initialData={activeTab.item} 
+            fields={fields} 
+            basePath={basePath}
+            showHorizonId={apiPrefix === '/horizon-v2'}
+            onSubmit={(payload) => handleSave(activeTab, payload)} 
+            onCancel={() => closeTab(activeTab.tabKey)} 
+          />
+        </div>
       )}
+
+      <div className={activeTabKey === 'list' ? 'space-y-6' : 'hidden'}>
 
       <TableAnalyticsPanel
         endpoint={`${apiPrefix}/analytics?entity=${encodeURIComponent(entity)}`}
@@ -244,7 +275,7 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
             setSortOrder("asc");
           }
         }}
-        onEdit={setEditingItem} 
+        onEdit={openTab} 
         onDelete={handleDelete} 
         onMerge={handleMerge}
         onLink={handleLink}
@@ -290,6 +321,7 @@ export default function EntityPage({ entity, columns, fields, apiPrefix = '', ba
             Próxima
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

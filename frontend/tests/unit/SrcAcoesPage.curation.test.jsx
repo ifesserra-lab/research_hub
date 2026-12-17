@@ -56,14 +56,17 @@ describe('B-01 — trocar de ação recria o formulário e o editor de participa
     render(<SrcAcoesPage />);
     await waitFor(() => expect(rowOf('Ação Um')).toBeTruthy());
 
-    fireEvent.click(within(rowOf('Ação Um')).getByText('Visualizar'));
+    fireEvent.click(within(rowOf('Ação Um')).getByRole('button', { name: 'Ação Um' }));
     await screen.findByText('Ana da Ação Um');
     fireEvent.click(screen.getByRole('button', { name: 'Editar' }));
     expect(screen.getByText('Editar participação')).toBeTruthy();
 
-    fireEvent.click(within(rowOf('Ação Três')).getByText('Visualizar'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Listagem' }));
+    fireEvent.click(within(rowOf('Ação Três')).getByRole('button', { name: 'Ação Três' }));
     await screen.findByText('Bia da Ação Três');
 
+    expect(screen.getByRole('tab', { name: 'Ação Um' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'Ação Três' })).toBeTruthy();
     expect(screen.queryByText('Editar participação')).toBeNull();
     expect(screen.getByLabelText('Nome').value).toBe('');
     expect(screen.getByDisplayValue('Ação Três')).toBeTruthy();

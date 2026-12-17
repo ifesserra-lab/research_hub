@@ -7,6 +7,8 @@ import ParticipacoesEditor from './ParticipacoesEditor.jsx';
 import TableAnalyticsPanel from './TableAnalyticsPanel.jsx';
 import FilterBuilderBar, { serializeFilterSpec } from './FilterBuilderBar.jsx';
 import CustomChartModal from './CustomChartModal.jsx';
+import RecordTabsBar from './RecordTabsBar.jsx';
+import useRecordTabs from '../hooks/useRecordTabs.js';
 
 // SEP-033 / US3 (FR-010/FR-011/FR-013): curadoria das ações no caminho
 // dedicado /src — mesmo ritual do EntityPage do Horizon, porém sempre nos
@@ -39,10 +41,21 @@ export default function SrcAcoesPage() {
   const [filterSpec, setFilterSpec] = useState({ logic: 'and', rules: [] });
   const [chartModalOpen, setChartModalOpen] = useState(false);
   const [forceOpenAnalytics, setForceOpenAnalytics] = useState(0);
-  const [editingItem, setEditingItem] = useState(null);
   const [vinculo, setVinculo] = useState({ text: '', resolvido: true });
   const [message, setMessage] = useState(null);
-  const [dirty, setDirty] = useState(false);
+  const {
+    tabs,
+    activeTabKey,
+    activeTab,
+    openTab,
+    openNewTab,
+    activateTab,
+    markDirty,
+    updateTab,
+    closeTab,
+    closeByRecordId,
+  } = useRecordTabs({ primaryCol: 'titulo' });
+  const hasAnyDirty = tabs.some((t) => t.dirty || t.isNew);
 
   const totalPages = Math.max(1, Math.ceil(total / LIMIT));
   const serializedFilters = serializeFilterSpec(filterSpec);
@@ -84,22 +97,23 @@ export default function SrcAcoesPage() {
   // US1-5 / FR-003: o estado do formulário ativo é anunciado para os layouts —
   // é isso que a seleção de projeto e o menu consultam antes de navegar.
   useEffect(() => {
-    window.dispatchEvent(new CustomEvent('src:dirty', { detail: dirty }));
+    window.dispatchEvent(new CustomEvent('src:dirty', { detail: hasAnyDirty }));
     const guard = (e) => {
-      if (dirty) {
+      if (hasAnyDirty) {
         e.preventDefault();
         e.returnValue = '';
       }
     };
     window.addEventListener('beforeunload', guard);
     return () => window.removeEventListener('beforeunload', guard);
-  }, [dirty]);
+  }, [hasAnyDirty]);
 
   // FR-013: resolver o vínculo declarado — procurar uma ação cujo processo ou
   // título seja exatamente o texto de "Ação vinculante".
   useEffect(() => {
-    const text = editingItem?.acao_vinculante?.trim();
-    if (!editingItem?.id || !text) {
+    const activeItem = activeTab?.item;
+    const text = activeItem?.acao_vinculante?.trim();
+    if (!activeItem?.id || !text) {
       setVinculo({ text: '', resolvido: true });
       return;
     }
@@ -111,7 +125,7 @@ export default function SrcAcoesPage() {
         );
         const resolvido = (res.items || []).some(
           (r) =>
-            r.id !== editingItem.id &&
+            r.id !== activeItem.id &&
             (r.processo === text || r.titulo === text)
         );
         if (alive) setVinculo({ text, resolvido });
@@ -122,36 +136,40 @@ export default function SrcAcoesPage() {
     return () => {
       alive = false;
     };
-  }, [editingItem?.id, editingItem?.acao_vinculante]);
+  }, [activeTab?.item?.id, activeTab?.item?.acao_vinculante]);
 
   const openEdit = async (row) => {
     try {
       // O resumo só existe dentro do raw_json — a listagem não o traz.
       const full = await apiFetch(`/src/acoes/${row.id}`);
-      setEditingItem(full ?? row);
-      setDirty(true);
+      openTab(full ?? row);
       setMessage(null);
     } catch (e) {
       setMessage({ type: 'error', text: e?.message ?? String(e) });
     }
   };
 
-  const handleSave = async (payload) => {
+  const handleSave = async (tab, payload) => {
     try {
-      const isEditing = editingItem?.id !== undefined && editingItem?.id !== null;
+      const targetId = tab?.recordId ?? tab?.item?.id;
+      const isEditing = targetId !== undefined && targetId !== null;
       if (isEditing) {
-        await apiFetch(`/src/acoes/${editingItem.id}`, {
+        await apiFetch(`/src/acoes/${targetId}`, {
           method: 'PUT',
           body: JSON.stringify(payload),
         });
+        updateTab(tab.tabKey, { ...tab.item, ...payload, id: targetId });
       } else {
-        await apiFetch('/src/acoes', {
+        const created = await apiFetch('/src/acoes', {
           method: 'POST',
           body: JSON.stringify(payload),
         });
+        if (created && created.id !== undefined && created.id !== null) {
+          updateTab(tab.tabKey, created);
+        } else {
+          closeTab(tab.tabKey, { force: true });
+        }
       }
-      setEditingItem(null);
-      setDirty(false);
       loadData();
     } catch (e) {
       setMessage({ type: 'error', text: e?.message ?? String(e) });
@@ -162,6 +180,7 @@ export default function SrcAcoesPage() {
     try {
       await apiFetch(`/src/acoes/${id}`, { method: 'DELETE' });
       setMessage(null);
+      closeByRecordId(id);
       loadData();
     } catch (e) {
       const text = e?.message ?? String(e);
@@ -171,6 +190,7 @@ export default function SrcAcoesPage() {
           try {
             await apiFetch(`/src/acoes/${id}?force=true`, { method: 'DELETE' });
             setMessage(null);
+            closeByRecordId(id);
             loadData();
             return;
           } catch (e2) {
@@ -199,9 +219,9 @@ export default function SrcAcoesPage() {
             className="w-full sm:w-64 px-4 py-2 text-sm border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-sky-500"
           />
           <button
+            type="button"
             onClick={() => {
-              setEditingItem({});
-              setDirty(true);
+              openNewTab();
               setMessage(null);
             }}
             className="whitespace-nowrap px-4 py-2 text-sm font-medium text-white bg-sky-700 rounded-md hover:bg-sky-800 transition-colors"
@@ -217,8 +237,15 @@ export default function SrcAcoesPage() {
         </div>
       )}
 
-      {editingItem && (
-        <div onChangeCapture={() => setDirty(true)}>
+      <RecordTabsBar
+        tabs={tabs}
+        activeTabKey={activeTabKey}
+        onSelectTab={activateTab}
+        onCloseTab={closeTab}
+      />
+
+      {activeTab && (
+        <div onChangeCapture={() => markDirty(activeTab.tabKey, true)}>
           <div
             data-testid="src-curation-fields-notice"
             className="mb-3 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
@@ -231,28 +258,27 @@ export default function SrcAcoesPage() {
           </div>
           <EntityForm
             // SEP-031 B-01: outra ação (ou "Novo Registro") recria o formulário.
-            key={`acao-${editingItem.id ?? 'novo'}`}
-            initialData={editingItem}
+            key={activeTab.tabKey}
+            initialData={activeTab.item}
             fields={FIELDS}
             curationSyncFields={['campus', 'coordenador', 'natureza', 'tipo', 'grande_area', 'area_tematica']}
-            onSubmit={handleSave}
-            onCancel={() => {
-              setEditingItem(null);
-              setDirty(false);
-            }}
+            onSubmit={(payload) => handleSave(activeTab, payload)}
+            onCancel={() => closeTab(activeTab.tabKey)}
           />
-          {editingItem?.id && (
+          {activeTab.item?.id && (
             <ParticipacoesEditor
               // SEP-031 B-01: sem isso, uma participação em edição na ação
               // anterior seria gravada nela enquanto outra ação está aberta.
-              key={`participacoes-${editingItem.id}`}
-              acaoId={editingItem.id}
+              key={`participacoes-${activeTab.item.id}`}
+              acaoId={activeTab.item.id}
               vinculo={vinculo}
               onChanged={loadData}
             />
           )}
         </div>
       )}
+
+      <div className={activeTabKey === 'list' ? 'space-y-6' : 'hidden'}>
 
       <TableAnalyticsPanel
         endpoint="/src/analytics"
@@ -327,6 +353,7 @@ export default function SrcAcoesPage() {
             Próxima
           </button>
         </div>
+      </div>
       </div>
     </div>
   );

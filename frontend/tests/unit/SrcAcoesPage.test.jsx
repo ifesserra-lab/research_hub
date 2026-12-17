@@ -60,9 +60,9 @@ describe('SrcAcoesPage', () => {
       .mockResolvedValueOnce([]) // participações
       .mockResolvedValueOnce({ items: [{ processo: '0123.456/2025', titulo: 'Alfabetização Digital no Campo' }], total: 1 }); // busca do pai
     render(<SrcAcoesPage />);
-    await waitFor(() => expect(screen.getAllByRole('button', { name: /visualizar/i }).length).toBe(2));
+    const acaoBtn = await screen.findByRole('button', { name: 'Semana de Extensão Serra' });
 
-    fireEvent.click(screen.getAllByRole('button', { name: /visualizar/i })[1]);
+    fireEvent.click(acaoBtn);
     await waitFor(() =>
       expect(mockApiFetch).toHaveBeenCalledWith('/src/acoes/3')
     );
