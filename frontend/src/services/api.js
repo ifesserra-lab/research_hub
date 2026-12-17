@@ -367,6 +367,65 @@ const ROUTES = [
   [/^\/gemini\/token\/test$/, 'POST', () =>
     invoke('gemini_test_token')],
 
+  // SEP-043: Multi-Provider AI Configuration (FR-001..FR-005)
+  [/^\/ai\/providers$/, 'GET', () =>
+    invoke('ai_providers_status')],
+
+  [/^\/ai\/providers\/save$/, 'POST', (_m, b) =>
+    invoke('ai_provider_save', {
+      providerId: b?.provider_id ?? b?.providerId ?? '',
+      apiKey: b?.api_key ?? b?.apiKey ?? null,
+      model: b?.model ?? null,
+      baseUrl: b?.base_url ?? b?.baseUrl ?? null,
+      customLabel: b?.custom_label ?? b?.customLabel ?? null,
+      setActive: b?.set_active ?? b?.setActive ?? false,
+    })],
+
+  [/^\/ai\/providers\/active$/, 'POST', (_m, b) =>
+    invoke('ai_provider_set_active', {
+      providerId: b?.provider_id ?? b?.providerId ?? '',
+      model: b?.model ?? null,
+    })],
+
+  [/^\/ai\/providers\/test$/, 'POST', (_m, b) =>
+    invoke('ai_provider_test', {
+      providerId: b?.provider_id ?? b?.providerId ?? '',
+      apiKey: b?.api_key ?? b?.apiKey ?? null,
+      model: b?.model ?? null,
+      baseUrl: b?.base_url ?? b?.baseUrl ?? null,
+    })],
+
+  [/^\/ai\/providers\/([^/?]+)$/, 'DELETE', (m) =>
+    invoke('ai_provider_remove', { providerId: m[1] })],
+
+  // SEP-043: 6ª Aba — IA Global & Cross-Tab Analytics (FR-006..FR-013)
+  [/^\/ai\/global\/overview$/, 'GET', () =>
+    invoke('ai_global_overview')],
+
+  [/^\/ai\/global\/charts$/, 'GET', () =>
+    invoke('ai_list_global_pinned_charts')],
+
+  [/^\/ai\/global\/charts$/, 'POST', (_m, b) =>
+    invoke('ai_pin_global_chart', { payload: b ?? {} })],
+
+  [/^\/ai\/global\/charts\/(\d+)$/, 'DELETE', (m) =>
+    invoke('ai_delete_global_pinned_chart', { id: Number(m[1]) })],
+
+  [/^\/ai\/chat\/global$/, 'GET', () =>
+    invoke('ai_list_messages', { scope: 'global' })],
+
+  [/^\/ai\/chat\/global$/, 'POST', (_m, b) =>
+    invoke('ai_send_global_message', {
+      payload: {
+        message: b?.message ?? '',
+        selected_scopes: Array.isArray(b?.selected_scopes) ? b.selected_scopes : [],
+        generate_image: Boolean(b?.generate_image),
+      },
+    })],
+
+  [/^\/ai\/chat\/global$/, 'DELETE', () =>
+    invoke('ai_clear_messages', { scope: 'global' })],
+
   // SEP-042: AI Chatbot Assistant (FR-003..FR-009)
   [/^\/ai\/chat(?:\?.*)?$/, 'GET', (_m, _b, q) =>
     invoke('ai_list_messages', { scope: q.get('scope') || '' })],

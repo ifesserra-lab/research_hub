@@ -1209,7 +1209,100 @@ pub fn gemini_remove_token(
     crate::sync_domain::remove_gemini_token(&data_dir)
 }
 
-// ---------------------------------------------------- AI Chatbot Assistant (SEP-042)
+// ---------------------------------------------------- Multi-Provider AI (SEP-043)
+
+#[tauri::command(async)]
+pub fn ai_providers_status(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::sync_domain::AiProvidersStateView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::ai_providers_status(&data_dir)
+}
+
+#[tauri::command(async)]
+pub fn ai_provider_save(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+    custom_label: Option<String>,
+    set_active: Option<bool>,
+) -> Result<crate::sync_domain::AiProvidersStateView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::save_ai_provider(
+        &data_dir,
+        &provider_id,
+        api_key.as_deref(),
+        model.as_deref(),
+        base_url.as_deref(),
+        custom_label.as_deref(),
+        set_active.unwrap_or(false),
+    )
+}
+
+#[tauri::command(async)]
+pub fn ai_provider_set_active(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    model: Option<String>,
+) -> Result<crate::sync_domain::AiProvidersStateView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::set_active_ai_provider(&data_dir, &provider_id, model.as_deref())
+}
+
+#[tauri::command(async)]
+pub async fn ai_provider_test(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+    api_key: Option<String>,
+    model: Option<String>,
+    base_url: Option<String>,
+) -> Result<crate::ai_providers::AiProviderTestResult, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    let mut cfg = crate::sync_domain::load_config(&data_dir)?;
+    crate::sync_domain::normalize_ai_providers(&mut cfg);
+    let saved = cfg.ai_providers.get(&provider_id);
+
+    let effective_key = api_key
+        .filter(|k| !k.trim().is_empty())
+        .or_else(|| saved.and_then(|s| s.api_key.clone()));
+    let effective_model = model
+        .filter(|m| !m.trim().is_empty())
+        .or_else(|| saved.and_then(|s| s.model.clone()));
+    let effective_base = base_url
+        .filter(|u| !u.trim().is_empty())
+        .or_else(|| saved.and_then(|s| s.base_url.clone()));
+
+    crate::ai_providers::test_provider_connection(
+        &provider_id,
+        effective_key,
+        effective_model,
+        effective_base,
+    )
+    .await
+}
+
+#[tauri::command(async)]
+pub fn ai_provider_remove(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    provider_id: String,
+) -> Result<crate::sync_domain::AiProvidersStateView, AppError> {
+    state.require_session()?;
+    let data_dir = app_data_dir(&app)?;
+    crate::sync_domain::remove_ai_provider(&data_dir, &provider_id)
+}
+
+// ---------------------------------------------------- AI Chatbot Assistant (SEP-042 / SEP-043)
 
 #[tauri::command(async)]
 pub fn ai_list_messages(
@@ -1237,18 +1330,7 @@ pub async fn ai_send_message(
     }
 
     let data_dir = app_data_dir(&app)?;
-    let cfg = crate::sync_domain::load_config(&data_dir)?;
-    let token = cfg
-        .gemini_token
-        .as_deref()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty())
-        .ok_or_else(|| {
-            AppError::AiChatbot(
-                "Chave de API do Gemini não configurada. Configure sua chave para usar o Assistente IA."
-                    .into(),
-            )
-        })?;
+    let active_secret = crate::sync_domain::resolve_active_ai_provider_secret(&data_dir)?;
 
     // 1. Fase SQLite inicial (insere pergunta e extrai contexto)
     let ctx = {
@@ -1264,17 +1346,28 @@ pub async fn ai_send_message(
         crate::ai_chatbot::build_workspace_context(&conn, &payload.scope, msg_text)?
     }; // Lock do SQLite liberado antes do await da rede!
 
-    // 2. Chamada de rede ao Gemini (fora de qualquer lock de banco)
-    let model = crate::sync_domain::resolve_gemini_model(cfg.gemini_model.as_deref());
+    // 2. Chamada de rede ao provedor ativo global (Gemini mantém fallback de modelos)
+    let (mut answer_markdown, raw_charts) = if active_secret.provider_id == "gemini" {
+        let token = active_secret.api_key.as_deref().unwrap_or("");
+        crate::ai_chatbot::call_gemini_api(
+            &active_secret.base_url,
+            token,
+            &active_secret.model,
+            &ctx,
+            msg_text,
+        )
+        .await?
+    } else {
+        crate::ai_providers::call_active_provider_for_workspace(&active_secret, &ctx, msg_text)
+            .await?
+    };
 
-    let (answer_markdown, raw_charts) = crate::ai_chatbot::call_gemini_api(
-        crate::ai_chatbot::GEMINI_API_BASE,
-        &token,
-        model,
-        &ctx,
-        msg_text,
-    )
-    .await?;
+    if payload.generate_image && !active_secret.supports_native_image {
+        answer_markdown.push_str(&format!(
+            "\n\n> **Nota (Modo Híbrido):** O provedor ativo (**{}**) não gera imagens ilustrativas nativas, mas seus gráficos e infográficos em **PNG de alta resolução** foram renderizados localmente com os dados exatos da base.",
+            active_secret.name
+        ));
+    }
 
     // 3. Fase SQLite final (avalia gráficos contra base local e salva resposta)
     let history = {
@@ -1310,6 +1403,214 @@ pub fn ai_clear_messages(
     state.require_session()?;
     let conn = state.db()?;
     crate::ai_chatbot::clear_messages_by_scope(&conn, &scope)
+}
+
+// ---------------------------------------------------- 6ª Aba: IA Global & Cross-Tab (SEP-043)
+
+#[tauri::command(async)]
+pub fn ai_global_overview(
+    state: State<'_, AppState>,
+) -> Result<crate::ai_cross_tab::GlobalWorkspacesOverview, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_cross_tab::get_global_workspaces_overview(&conn)
+}
+
+#[tauri::command(async)]
+pub async fn ai_send_global_message(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    payload: crate::ai_cross_tab::AskGlobalAiInput,
+) -> Result<Vec<crate::ai_chatbot::AiChatMessageRecord>, AppError> {
+    state.require_session()?;
+    let msg_text = payload.message.trim();
+    if msg_text.is_empty() {
+        return Err(AppError::Validation(
+            "A mensagem não pode ficar vazia.".into(),
+        ));
+    }
+    let scopes = crate::ai_cross_tab::normalize_selected_scopes(&payload.selected_scopes)?;
+    let data_dir = app_data_dir(&app)?;
+    let active_secret = crate::sync_domain::resolve_active_ai_provider_secret(&data_dir)?;
+
+    // 1. Fase SQLite inicial: grava pergunta em scope = "global" e monta prompt consolidado sem PII
+    let system_prompt = {
+        let conn = state.db()?;
+        crate::ai_chatbot::insert_message(&conn, "global", "user", msg_text, &[], None)?;
+        crate::ai_cross_tab::build_global_system_prompt(&conn, &scopes)?
+    };
+
+    // 2. Chamada ao provedor ativo global fora do lock SQLite
+    let raw_reply =
+        crate::ai_providers::call_provider_raw_text(&active_secret, &system_prompt, msg_text)
+            .await?;
+    let (mut answer_markdown, proposals) = crate::ai_chatbot::parse_structured_ai_response(&raw_reply);
+
+    if payload.generate_image && !active_secret.supports_native_image {
+        answer_markdown.push_str(&format!(
+            "\n\n> **Nota (Modo Híbrido):** O provedor ativo (**{}**) gera gráficos e infográficos comparativos em **PNG de alta resolução** localmente com os dados exatos das abas selecionadas.",
+            active_secret.name
+        ));
+    }
+
+    // 3. Fase SQLite final: avalia gráficos cruzados ou individuais sobre os dados locais
+    let history = {
+        let conn = state.db()?;
+        let mut evaluated: Vec<crate::ai_chatbot::GeneratedChartPayload> = Vec::new();
+        for prop in proposals {
+            let title = if prop.title.trim().is_empty() {
+                "Comparativo Multi-Aba".to_string()
+            } else {
+                prop.title.clone()
+            };
+            let prop_scopes = if prop.source_scopes.is_empty() {
+                scopes.clone()
+            } else {
+                prop.source_scopes
+                    .iter()
+                    .filter(|s| crate::ai_cross_tab::DATA_TAB_SCOPES.contains(&s.as_str()))
+                    .cloned()
+                    .collect()
+            };
+            let effective_scopes = if prop_scopes.is_empty() {
+                scopes.clone()
+            } else {
+                prop_scopes
+            };
+
+            if let Some(dim) = prop
+                .cross_dimension
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if let Ok(cross_chart) = crate::ai_cross_tab::evaluate_cross_tab_chart(
+                    &conn,
+                    &title,
+                    prop.subtitle.clone(),
+                    dim,
+                    &effective_scopes,
+                ) {
+                    if !cross_chart.items.is_empty() || !cross_chart.series.is_empty() {
+                        evaluated.push(cross_chart);
+                        continue;
+                    }
+                }
+            }
+
+            // Fallback: gráfico proposto com itens explícitos ou comparativo de totais das abas
+            let mut items: Vec<crate::analytics::ChartItem> =
+                prop.items.iter().map(|i| i.to_chart_item()).collect();
+            let sum: usize = items.iter().map(|i| i.count).sum();
+            if sum > 0 {
+                for it in &mut items {
+                    if it.percentage == 0.0 {
+                        it.percentage = ((it.count as f64 / sum as f64) * 1000.0).round() / 10.0;
+                    }
+                }
+            }
+            if !items.is_empty() {
+                let img = Some(crate::ai_chatbot::generate_svg_infographic(
+                    &title,
+                    prop.subtitle.as_deref().or(Some("Análise Global")),
+                    &items,
+                    &prop.kind,
+                ));
+                evaluated.push(crate::ai_chatbot::GeneratedChartPayload {
+                    title,
+                    subtitle: prop.subtitle,
+                    kind: if prop.kind.is_empty() { "bar".into() } else { prop.kind },
+                    entity: if prop.entity.is_empty() { "global".into() } else { prop.entity },
+                    group_by: prop.group_by,
+                    metric: prop.metric,
+                    metric_field: prop.metric_field,
+                    filter_spec: crate::analytics::FilterSpec::default(),
+                    items,
+                    image_data_url: img,
+                    source_scopes: effective_scopes,
+                    cross_dimension: prop.cross_dimension,
+                    categories: Vec::new(),
+                    series: Vec::new(),
+                });
+            }
+        }
+
+        // Se o usuário pediu explicitamente gráfico/imagem/comparação e nenhum gráfico veio preenchido, gera resumo comparativo real das abas selecionadas
+        let q_low = msg_text.to_lowercase();
+        let asked_visual = payload.generate_image
+            || q_low.contains("gráfico")
+            || q_low.contains("grafico")
+            || q_low.contains("imagem")
+            || q_low.contains("compar");
+        if evaluated.is_empty() && asked_visual {
+            let dim = if q_low.contains("campus") || q_low.contains("campi") {
+                "campus"
+            } else if q_low.contains("ano") {
+                "ano"
+            } else if q_low.contains("curso") {
+                "curso"
+            } else {
+                "resumo_abas"
+            };
+            if let Ok(fallback_chart) = crate::ai_cross_tab::evaluate_cross_tab_chart(
+                &conn,
+                "Comparativo Multi-Aba",
+                Some("Dados consolidados das abas selecionadas".into()),
+                dim,
+                &scopes,
+            ) {
+                if !fallback_chart.items.is_empty() || !fallback_chart.series.is_empty() {
+                    evaluated.push(fallback_chart);
+                }
+            }
+        }
+
+        let image_data_url = evaluated
+            .first()
+            .and_then(|c| c.image_data_url.clone());
+
+        crate::ai_chatbot::insert_message(
+            &conn,
+            "global",
+            "assistant",
+            &answer_markdown,
+            &evaluated,
+            image_data_url.as_deref(),
+        )?;
+
+        crate::ai_chatbot::list_messages_by_scope(&conn, "global")?
+    };
+
+    Ok(history)
+}
+
+#[tauri::command(async)]
+pub fn ai_list_global_pinned_charts(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::ai_cross_tab::GlobalPinnedChartRecord>, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_cross_tab::list_global_pinned_charts(&conn)
+}
+
+#[tauri::command(async)]
+pub fn ai_pin_global_chart(
+    state: State<'_, AppState>,
+    payload: crate::ai_cross_tab::PinGlobalChartInput,
+) -> Result<crate::ai_cross_tab::GlobalPinnedChartRecord, AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_cross_tab::pin_global_chart(&conn, &payload)
+}
+
+#[tauri::command(async)]
+pub fn ai_delete_global_pinned_chart(
+    state: State<'_, AppState>,
+    id: i64,
+) -> Result<(), AppError> {
+    state.require_session()?;
+    let conn = state.db()?;
+    crate::ai_cross_tab::delete_global_pinned_chart(&conn, id)
 }
 
 // ------------------------------------------- Egressos-Dados Org Auth (SEP-036)

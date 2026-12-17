@@ -3,6 +3,12 @@ import { apiFetch, onSyncProgress } from '../services/api.js';
 import TokenDialog from './TokenDialog.jsx';
 import HorizonIdReportBanner from './HorizonIdReportBanner.jsx';
 
+export const DEFAULT_HORIZON_V2_DOWNLOAD_URL =
+  'https://github.com/ifesserra-lab/horizon_etl/blob/main/data/exports/exports_canonical.zip';
+
+export const DEFAULT_EGRESSOS_DOWNLOAD_URL =
+  'https://github.com/ifesserra-lab/egressos/tree/main/dados';
+
 export function buildSuggestedBranchName(project) {
   const d = new Date();
   const pad = (n) => String(n).padStart(2, '0');
@@ -103,6 +109,10 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
           setConfig(cfg);
           if (cfg.last_source_url) {
             setUrl(cfg.last_source_url);
+          } else if (project === 'horizon_v2') {
+            setUrl(DEFAULT_HORIZON_V2_DOWNLOAD_URL);
+          } else if (project === 'egressos') {
+            setUrl(DEFAULT_EGRESSOS_DOWNLOAD_URL);
           }
           if (cfg.repo) setRepo(cfg.repo);
           if (cfg.branch) {
@@ -625,10 +635,12 @@ export default function SyncPanel({ project = 'horizon', allowUpload = false }) 
             type="url"
             aria-label="URL do arquivo"
             placeholder={
-              project === 'horizon' || project === 'horizon_v2'
+              project === 'horizon_v2'
+                ? DEFAULT_HORIZON_V2_DOWNLOAD_URL
+                : project === 'horizon'
                 ? 'https://raw.githubusercontent.com/owner/repo/main/exports/exports_canonical.zip'
                 : project === 'egressos'
-                ? 'https://github.com/owner/repo/tree/main/dados'
+                ? DEFAULT_EGRESSOS_DOWNLOAD_URL
                 : 'https://raw.githubusercontent.com/owner/repo/main/dados/src_consolidado.json'
             }
             value={url}

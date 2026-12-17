@@ -330,6 +330,98 @@ describe('apiFetch GitHub routing', () => {
   });
 });
 
+// SEP-043: Multi-provider AI and 6th tab IA Global routes (T011, T020, T028)
+describe('apiFetch Multi-Provider AI & Global Cross-Tab routing', () => {
+  it('routes /ai/providers GET, save, active, test and DELETE', async () => {
+    invoke.mockResolvedValue({ active_provider: 'gemini', providers: [] });
+    await apiFetch('/ai/providers');
+    expect(invoke).toHaveBeenCalledWith('ai_providers_status');
+
+    await apiFetch('/ai/providers/save', {
+      method: 'POST',
+      body: JSON.stringify({
+        provider_id: 'openai',
+        api_key: 'sk-1234',
+        model: 'gpt-4o-mini',
+        set_active: true,
+      }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_provider_save', {
+      providerId: 'openai',
+      apiKey: 'sk-1234',
+      model: 'gpt-4o-mini',
+      baseUrl: null,
+      customLabel: null,
+      setActive: true,
+    });
+
+    await apiFetch('/ai/providers/active', {
+      method: 'POST',
+      body: JSON.stringify({ provider_id: 'anthropic', model: 'claude-3-5-sonnet-latest' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_provider_set_active', {
+      providerId: 'anthropic',
+      model: 'claude-3-5-sonnet-latest',
+    });
+
+    await apiFetch('/ai/providers/test', {
+      method: 'POST',
+      body: JSON.stringify({ provider_id: 'opencode', api_key: 'oc-123' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_provider_test', {
+      providerId: 'opencode',
+      apiKey: 'oc-123',
+      model: null,
+      baseUrl: null,
+    });
+
+    await apiFetch('/ai/providers/openai', { method: 'DELETE' });
+    expect(invoke).toHaveBeenCalledWith('ai_provider_remove', { providerId: 'openai' });
+  });
+
+  it('routes /ai/global/overview, /ai/chat/global and /ai/global/charts', async () => {
+    invoke.mockResolvedValue({ workspaces: [], active_count: 0, total_records: 0 });
+    await apiFetch('/ai/global/overview');
+    expect(invoke).toHaveBeenCalledWith('ai_global_overview');
+
+    await apiFetch('/ai/chat/global');
+    expect(invoke).toHaveBeenCalledWith('ai_list_messages', { scope: 'global' });
+
+    await apiFetch('/ai/chat/global', {
+      method: 'POST',
+      body: JSON.stringify({
+        message: 'Compare Horizon e SRC',
+        selected_scopes: ['horizon-v2', 'src'],
+        generate_image: true,
+      }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_send_global_message', {
+      payload: {
+        message: 'Compare Horizon e SRC',
+        selected_scopes: ['horizon-v2', 'src'],
+        generate_image: true,
+      },
+    });
+
+    await apiFetch('/ai/chat/global', { method: 'DELETE' });
+    expect(invoke).toHaveBeenCalledWith('ai_clear_messages', { scope: 'global' });
+
+    await apiFetch('/ai/global/charts');
+    expect(invoke).toHaveBeenCalledWith('ai_list_global_pinned_charts');
+
+    await apiFetch('/ai/global/charts', {
+      method: 'POST',
+      body: JSON.stringify({ title: 'Cross Chart' }),
+    });
+    expect(invoke).toHaveBeenCalledWith('ai_pin_global_chart', {
+      payload: { title: 'Cross Chart' },
+    });
+
+    await apiFetch('/ai/global/charts/42', { method: 'DELETE' });
+    expect(invoke).toHaveBeenCalledWith('ai_delete_global_pinned_chart', { id: 42 });
+  });
+});
+
 // SEP-042: dedicated Gemini AI Token routes (T008)
 describe('apiFetch Gemini Token routing', () => {
   it('gets gemini token status', async () => {

@@ -39,6 +39,14 @@ pub const DEFAULT_EGRESSOS_DADOS_PATH: &str = ".";
 /// Caminho padrão do arquivo de curadoria do Horizon v2 (`SEP-047` / Issue #7).
 pub const DEFAULT_HORIZON_V2_CURATION_PATH: &str = "data/curation/horizon_curations.json";
 
+/// URL padrão de download do `exports_canonical.zip` no Horizon v2.
+pub const DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL: &str =
+    "https://github.com/ifesserra-lab/horizon_etl/blob/main/data/exports/exports_canonical.zip";
+
+/// URL padrão de download da pasta `dados/` no projeto `egressos` (site).
+pub const DEFAULT_EGRESSOS_SOURCE_URL: &str =
+    "https://github.com/ifesserra-lab/egressos/tree/main/dados";
+
 /// Caminhos padrão de curadoria e relatório para `src` (`extensoes`) e `egressos_dados` (`SEP-054` / Issue #17).
 pub const DEFAULT_SRC_CURATION_PATH: &str = "estado/curadoria.json";
 pub const DEFAULT_EGRESSOS_DADOS_CURATION_PATH: &str = "data/curadoria.json";
@@ -166,6 +174,267 @@ pub struct ProjectSyncConfig {
     pub last_source_url: Option<String>,
 }
 
+/// Configuração secreta de um provedor de IA armazenada em `sync_config.json` (0600).
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+pub struct AiProviderSecretConfig {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_label: Option<String>,
+}
+
+/// Metadados estáticos de um provedor de IA suportado pelo ResearchHub (SEP-043).
+#[derive(Clone, Debug)]
+pub struct AiProviderMeta {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub protocol: &'static str,
+    pub default_base_url: &'static str,
+    pub default_model: &'static str,
+    pub default_models: &'static [&'static str],
+    pub requires_api_key: bool,
+    pub supports_native_image: bool,
+    pub is_local: bool,
+    pub docs_url: &'static str,
+}
+
+pub const AI_PROVIDER_CATALOG: &[AiProviderMeta] = &[
+    AiProviderMeta {
+        id: "gemini",
+        name: "Google Gemini",
+        protocol: "gemini",
+        default_base_url: "https://generativelanguage.googleapis.com/v1beta",
+        default_model: DEFAULT_GEMINI_MODEL,
+        default_models: &[
+            "gemini-3.8-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.1-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.7-flash",
+            "gemini-3.1-pro-preview",
+        ],
+        requires_api_key: true,
+        supports_native_image: true,
+        is_local: false,
+        docs_url: "https://aistudio.google.com/app/apikey",
+    },
+    AiProviderMeta {
+        id: "openai",
+        name: "OpenAI (ChatGPT)",
+        protocol: "openai_compat",
+        default_base_url: "https://api.openai.com/v1",
+        default_model: "gpt-4o-mini",
+        default_models: &["gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "gpt-4.1", "o3-mini"],
+        requires_api_key: true,
+        supports_native_image: true,
+        is_local: false,
+        docs_url: "https://platform.openai.com/api-keys",
+    },
+    AiProviderMeta {
+        id: "anthropic",
+        name: "Anthropic (Claude)",
+        protocol: "anthropic",
+        default_base_url: "https://api.anthropic.com/v1",
+        default_model: "claude-3-5-sonnet-latest",
+        default_models: &[
+            "claude-3-5-sonnet-latest",
+            "claude-3-7-sonnet-latest",
+            "claude-3-5-haiku-latest",
+            "claude-opus-4-1",
+        ],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://console.anthropic.com/settings/keys",
+    },
+    AiProviderMeta {
+        id: "mistral",
+        name: "Mistral AI",
+        protocol: "openai_compat",
+        default_base_url: "https://api.mistral.ai/v1",
+        default_model: "mistral-large-latest",
+        default_models: &[
+            "mistral-large-latest",
+            "mistral-small-latest",
+            "codestral-latest",
+            "ministral-8b-latest",
+        ],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://console.mistral.ai/api-keys/",
+    },
+    AiProviderMeta {
+        id: "opencode",
+        name: "OpenCode Zen",
+        protocol: "openai_compat",
+        default_base_url: "https://opencode.ai/zen/v1",
+        default_model: "gpt-5-nano",
+        default_models: &[
+            "gpt-5-nano",
+            "claude-3-5-sonnet",
+            "gemini-2.5-pro",
+            "qwen3-coder",
+        ],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://opencode.ai/zen",
+    },
+    AiProviderMeta {
+        id: "groq",
+        name: "Groq",
+        protocol: "openai_compat",
+        default_base_url: "https://api.groq.com/openai/v1",
+        default_model: "llama-3.3-70b-versatile",
+        default_models: &[
+            "llama-3.3-70b-versatile",
+            "llama-3.1-8b-instant",
+            "mixtral-8x7b-32768",
+        ],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://console.groq.com/keys",
+    },
+    AiProviderMeta {
+        id: "deepseek",
+        name: "DeepSeek",
+        protocol: "openai_compat",
+        default_base_url: "https://api.deepseek.com/v1",
+        default_model: "deepseek-chat",
+        default_models: &["deepseek-chat", "deepseek-reasoner"],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://platform.deepseek.com/api_keys",
+    },
+    AiProviderMeta {
+        id: "openrouter",
+        name: "OpenRouter",
+        protocol: "openai_compat",
+        default_base_url: "https://openrouter.ai/api/v1",
+        default_model: "openai/gpt-4o-mini",
+        default_models: &[
+            "openai/gpt-4o-mini",
+            "anthropic/claude-3.5-sonnet",
+            "google/gemini-2.5-flash",
+            "mistralai/mistral-large",
+        ],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://openrouter.ai/keys",
+    },
+    AiProviderMeta {
+        id: "xai",
+        name: "xAI (Grok)",
+        protocol: "openai_compat",
+        default_base_url: "https://api.x.ai/v1",
+        default_model: "grok-2-latest",
+        default_models: &["grok-2-latest", "grok-3-mini", "grok-3"],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://console.x.ai/",
+    },
+    AiProviderMeta {
+        id: "perplexity",
+        name: "Perplexity",
+        protocol: "openai_compat",
+        default_base_url: "https://api.perplexity.ai",
+        default_model: "sonar",
+        default_models: &["sonar", "sonar-pro", "sonar-reasoning"],
+        requires_api_key: true,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "https://www.perplexity.ai/settings/api",
+    },
+    AiProviderMeta {
+        id: "ollama",
+        name: "Ollama (Local)",
+        protocol: "openai_compat",
+        default_base_url: "http://localhost:11434/v1",
+        default_model: "llama3.2",
+        default_models: &["llama3.2", "qwen2.5", "mistral", "gemma2"],
+        requires_api_key: false,
+        supports_native_image: false,
+        is_local: true,
+        docs_url: "https://ollama.com/",
+    },
+    AiProviderMeta {
+        id: "lmstudio",
+        name: "LM Studio (Local)",
+        protocol: "openai_compat",
+        default_base_url: "http://localhost:1234/v1",
+        default_model: "local-model",
+        default_models: &["local-model"],
+        requires_api_key: false,
+        supports_native_image: false,
+        is_local: true,
+        docs_url: "https://lmstudio.ai/",
+    },
+    AiProviderMeta {
+        id: "custom",
+        name: "Provedor Personalizado",
+        protocol: "openai_compat",
+        default_base_url: "",
+        default_model: "",
+        default_models: &[],
+        requires_api_key: false,
+        supports_native_image: false,
+        is_local: false,
+        docs_url: "",
+    },
+];
+
+pub fn find_ai_provider_meta(provider_id: &str) -> Option<&'static AiProviderMeta> {
+    AI_PROVIDER_CATALOG.iter().find(|p| p.id == provider_id)
+}
+
+/// Visão segura de um provedor de IA para o frontend (jamais expõe `api_key`).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct AiProviderProfileView {
+    pub id: String,
+    pub name: String,
+    pub protocol: String,
+    pub requires_api_key: bool,
+    pub supports_native_image: bool,
+    pub is_local: bool,
+    pub configured: bool,
+    pub token_hint: Option<String>,
+    pub model: String,
+    pub default_models: Vec<String>,
+    pub base_url: String,
+    pub custom_label: Option<String>,
+    pub docs_url: String,
+}
+
+/// Estado global dos provedores de IA retornado para a UI.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct AiProvidersStateView {
+    pub active_provider: Option<String>,
+    pub active_model: Option<String>,
+    pub providers: Vec<AiProviderProfileView>,
+}
+
+/// Credencial resolvida internamente no núcleo Rust para executar uma chamada de IA.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedAiProviderSecret {
+    pub provider_id: String,
+    pub name: String,
+    pub protocol: String,
+    pub api_key: Option<String>,
+    pub model: String,
+    pub base_url: String,
+    pub supports_native_image: bool,
+    pub is_local: bool,
+}
+
 /// Conteúdo completo de `sync_config.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SyncConfigFile {
@@ -177,6 +446,10 @@ pub struct SyncConfigFile {
     pub gemini_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gemini_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_ai_provider: Option<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub ai_providers: std::collections::BTreeMap<String, AiProviderSecretConfig>,
     #[serde(default)]
     pub projects: HashMap<String, ProjectSyncConfig>,
 }
@@ -216,6 +489,8 @@ impl Default for SyncConfigFile {
             token: None,
             gemini_token: None,
             gemini_model: None,
+            active_ai_provider: None,
+            ai_providers: std::collections::BTreeMap::new(),
             projects: HashMap::new(),
         }
     }
@@ -750,16 +1025,36 @@ pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> Project
     if let Some(cfg) = file.project(project) {
         if !cfg.repo.trim().is_empty() {
             let mut resolved = cfg.clone();
-            if project == "horizon_v2"
-                && (resolved.path.trim().is_empty()
-                    || resolved.path.trim().to_ascii_lowercase().ends_with(".zip"))
-            {
-                resolved.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+            if project == "horizon_v2" {
+                if resolved.path.trim().is_empty()
+                    || resolved.path.trim().to_ascii_lowercase().ends_with(".zip")
+                {
+                    resolved.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+                }
+                if resolved
+                    .last_source_url
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    resolved.last_source_url =
+                        Some(DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL.to_string());
+                }
             } else if project == "src"
                 && (resolved.path.trim().is_empty()
                     || resolved.path.trim() == "dados/src_consolidado.json")
             {
                 resolved.path = DEFAULT_SRC_CURATION_PATH.to_string();
+            } else if project == "egressos"
+                && resolved
+                    .last_source_url
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                resolved.last_source_url = Some(DEFAULT_EGRESSOS_SOURCE_URL.to_string());
             }
             return resolved;
         }
@@ -775,14 +1070,32 @@ pub fn effective_project_config(project: &str, file: &SyncConfigFile) -> Project
         };
     }
     let mut cfg = file.project(project).cloned().unwrap_or_default();
-    if project == "horizon_v2"
-        && (cfg.path.trim().is_empty() || cfg.path.trim().to_ascii_lowercase().ends_with(".zip"))
-    {
-        cfg.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+    if project == "horizon_v2" {
+        if cfg.path.trim().is_empty() || cfg.path.trim().to_ascii_lowercase().ends_with(".zip") {
+            cfg.path = DEFAULT_HORIZON_V2_CURATION_PATH.to_string();
+        }
+        if cfg
+            .last_source_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            cfg.last_source_url = Some(DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL.to_string());
+        }
     } else if project == "src"
         && (cfg.path.trim().is_empty() || cfg.path.trim() == "dados/src_consolidado.json")
     {
         cfg.path = DEFAULT_SRC_CURATION_PATH.to_string();
+    } else if project == "egressos"
+        && cfg
+            .last_source_url
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+    {
+        cfg.last_source_url = Some(DEFAULT_EGRESSOS_SOURCE_URL.to_string());
     }
     cfg
 }
@@ -802,12 +1115,419 @@ pub fn config_view(project: &str, file: &SyncConfigFile) -> Result<SyncConfigVie
     })
 }
 
+/// Normaliza em memória um `SyncConfigFile` para garantir retrocompatibilidade
+/// entre `gemini_token`/`gemini_model` legados e o mapa `ai_providers` (SC-002).
+pub fn normalize_ai_providers(file: &mut SyncConfigFile) {
+    if let Some(legacy_key) = file
+        .gemini_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+    {
+        let entry = file.ai_providers.entry("gemini".to_string()).or_default();
+        if entry
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            entry.api_key = Some(legacy_key);
+        }
+        if entry
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            entry.model = Some(resolve_gemini_model(file.gemini_model.as_deref()).to_string());
+        }
+        if file.active_ai_provider.is_none() {
+            file.active_ai_provider = Some("gemini".to_string());
+        }
+    }
+}
+
+fn is_provider_configured(meta: &AiProviderMeta, cfg: Option<&AiProviderSecretConfig>) -> bool {
+    let Some(c) = cfg else {
+        return false;
+    };
+    if meta.requires_api_key {
+        c.api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+    } else if meta.id == "custom" {
+        let has_url = c
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        let has_model = c
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some();
+        has_url && has_model
+    } else {
+        // Provedores locais (ollama, lmstudio): configurados assim que salvos (modelo/base_url)
+        c.model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .is_some()
+            || c.base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .is_some()
+    }
+}
+
+/// Constrói a projeção segura de todos os provedores de IA (jamais expõe `api_key`).
+pub fn ai_providers_view(file: &SyncConfigFile) -> AiProvidersStateView {
+    let mut normalized = file.clone();
+    normalize_ai_providers(&mut normalized);
+
+    let mut providers = Vec::with_capacity(AI_PROVIDER_CATALOG.len());
+    for meta in AI_PROVIDER_CATALOG {
+        let cfg = normalized.ai_providers.get(meta.id);
+        let configured = is_provider_configured(meta, cfg);
+        let model = cfg
+            .and_then(|c| c.model.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|m| {
+                if meta.id == "gemini" {
+                    resolve_gemini_model(Some(m)).to_string()
+                } else {
+                    m.to_string()
+                }
+            })
+            .unwrap_or_else(|| meta.default_model.to_string());
+        let base_url = cfg
+            .and_then(|c| c.base_url.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| meta.default_base_url.to_string());
+        let hint = cfg.and_then(|c| token_hint(&c.api_key));
+        let custom_label = cfg.and_then(|c| c.custom_label.clone());
+        let name = if meta.id == "custom" {
+            custom_label
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(|| meta.name.to_string())
+        } else {
+            meta.name.to_string()
+        };
+
+        providers.push(AiProviderProfileView {
+            id: meta.id.to_string(),
+            name,
+            protocol: meta.protocol.to_string(),
+            requires_api_key: meta.requires_api_key,
+            supports_native_image: meta.supports_native_image,
+            is_local: meta.is_local,
+            configured,
+            token_hint: hint,
+            model,
+            default_models: meta.default_models.iter().map(|s| s.to_string()).collect(),
+            base_url,
+            custom_label,
+            docs_url: meta.docs_url.to_string(),
+        });
+    }
+
+    let active_provider = normalized
+        .active_ai_provider
+        .as_deref()
+        .filter(|pid| providers.iter().any(|p| p.id == *pid && p.configured))
+        .map(ToString::to_string)
+        .or_else(|| {
+            providers
+                .iter()
+                .find(|p| p.configured)
+                .map(|p| p.id.clone())
+        });
+
+    let active_model = active_provider.as_deref().and_then(|pid| {
+        providers
+            .iter()
+            .find(|p| p.id == pid)
+            .map(|p| p.model.clone())
+    });
+
+    AiProvidersStateView {
+        active_provider,
+        active_model,
+        providers,
+    }
+}
+
+/// Consulta o status global de todos os provedores de IA a partir de `sync_config.json`.
+pub fn ai_providers_status(data_dir: &Path) -> Result<AiProvidersStateView, AppError> {
+    let file = load_config(data_dir)?;
+    Ok(ai_providers_view(&file))
+}
+
+/// Salva ou atualiza a configuração de um provedor de IA específico em `sync_config.json` (0600).
+pub fn save_ai_provider(
+    data_dir: &Path,
+    provider_id: &str,
+    api_key: Option<&str>,
+    model: Option<&str>,
+    base_url: Option<&str>,
+    custom_label: Option<&str>,
+    set_active: bool,
+) -> Result<AiProvidersStateView, AppError> {
+    let meta = find_ai_provider_meta(provider_id).ok_or_else(|| {
+        AppError::SyncConfig(format!("Provedor de IA desconhecido: '{provider_id}'."))
+    })?;
+
+    let mut file = load_config(data_dir)?;
+    normalize_ai_providers(&mut file);
+
+    let existing = file.ai_providers.get(provider_id).cloned().unwrap_or_default();
+
+    let next_key = match api_key.map(str::trim) {
+        Some(k) if !k.is_empty() => Some(k.to_string()),
+        _ => existing.api_key.clone(),
+    };
+
+    if meta.requires_api_key && next_key.is_none() {
+        return Err(AppError::SyncConfig(format!(
+            "Informe a chave de API para {}.",
+            meta.name
+        )));
+    }
+
+    let next_base_url = match base_url.map(str::trim) {
+        Some(u) if !u.is_empty() => Some(u.trim_end_matches('/').to_string()),
+        _ => existing.base_url.clone().or_else(|| {
+            if meta.default_base_url.is_empty() {
+                None
+            } else {
+                Some(meta.default_base_url.to_string())
+            }
+        }),
+    };
+
+    let next_model = match model.map(str::trim) {
+        Some(m) if !m.is_empty() => {
+            if meta.id == "gemini" {
+                Some(resolve_gemini_model(Some(m)).to_string())
+            } else {
+                Some(m.to_string())
+            }
+        }
+        _ => existing.model.clone().or_else(|| {
+            if meta.default_model.is_empty() {
+                None
+            } else {
+                Some(meta.default_model.to_string())
+            }
+        }),
+    };
+
+    if meta.id == "custom" {
+        if next_base_url.as_deref().unwrap_or("").is_empty() {
+            return Err(AppError::SyncConfig(
+                "Informe a URL base do Provedor Personalizado (ex.: https://api.exemplo.com/v1)."
+                    .into(),
+            ));
+        }
+        if next_model.as_deref().unwrap_or("").is_empty() {
+            return Err(AppError::SyncConfig(
+                "Informe o nome do modelo para o Provedor Personalizado.".into(),
+            ));
+        }
+    }
+
+    let next_label = match custom_label.map(str::trim) {
+        Some(l) if !l.is_empty() => Some(l.to_string()),
+        _ => existing.custom_label.clone(),
+    };
+
+    let updated = AiProviderSecretConfig {
+        api_key: next_key.clone(),
+        model: next_model.clone(),
+        base_url: next_base_url,
+        custom_label: next_label,
+    };
+
+    file.ai_providers.insert(provider_id.to_string(), updated);
+
+    // Mantém campos legados do Gemini sincronizados para total retrocompatibilidade
+    if provider_id == "gemini" {
+        file.gemini_token = next_key;
+        file.gemini_model = next_model;
+    }
+
+    if set_active || file.active_ai_provider.is_none() {
+        file.active_ai_provider = Some(provider_id.to_string());
+    }
+
+    save_config(data_dir, &file)?;
+    Ok(ai_providers_view(&file))
+}
+
+/// Define o provedor e (opcionalmente) o modelo ativo global do aplicativo.
+pub fn set_active_ai_provider(
+    data_dir: &Path,
+    provider_id: &str,
+    model: Option<&str>,
+) -> Result<AiProvidersStateView, AppError> {
+    let meta = find_ai_provider_meta(provider_id).ok_or_else(|| {
+        AppError::SyncConfig(format!("Provedor de IA desconhecido: '{provider_id}'."))
+    })?;
+    let mut file = load_config(data_dir)?;
+    normalize_ai_providers(&mut file);
+
+    if !is_provider_configured(meta, file.ai_providers.get(provider_id)) {
+        return Err(AppError::SyncConfig(format!(
+            "O provedor {} ainda não está configurado.",
+            meta.name
+        )));
+    }
+
+    if let Some(m) = model.map(str::trim).filter(|s| !s.is_empty()) {
+        let resolved_m = if provider_id == "gemini" {
+            resolve_gemini_model(Some(m)).to_string()
+        } else {
+            m.to_string()
+        };
+        if let Some(entry) = file.ai_providers.get_mut(provider_id) {
+            entry.model = Some(resolved_m.clone());
+        }
+        if provider_id == "gemini" {
+            file.gemini_model = Some(resolved_m);
+        }
+    }
+
+    file.active_ai_provider = Some(provider_id.to_string());
+    save_config(data_dir, &file)?;
+    Ok(ai_providers_view(&file))
+}
+
+/// Remove a configuração de um provedor de IA, promovendo automaticamente outro
+/// provedor já configurado caso o removido fosse o ativo.
+pub fn remove_ai_provider(
+    data_dir: &Path,
+    provider_id: &str,
+) -> Result<AiProvidersStateView, AppError> {
+    if find_ai_provider_meta(provider_id).is_none() {
+        return Err(AppError::SyncConfig(format!(
+            "Provedor de IA desconhecido: '{provider_id}'."
+        )));
+    }
+    let mut file = load_config(data_dir)?;
+    normalize_ai_providers(&mut file);
+    file.ai_providers.remove(provider_id);
+
+    if provider_id == "gemini" {
+        file.gemini_token = None;
+    }
+
+    if file.active_ai_provider.as_deref() == Some(provider_id) {
+        let next_active = AI_PROVIDER_CATALOG
+            .iter()
+            .find(|m| is_provider_configured(m, file.ai_providers.get(m.id)))
+            .map(|m| m.id.to_string());
+        file.active_ai_provider = next_active;
+    }
+
+    save_config(data_dir, &file)?;
+    Ok(ai_providers_view(&file))
+}
+
+/// Resolve o provedor ativo global com suas credenciais internas para uso exclusivo em Rust.
+pub fn resolve_active_ai_provider_secret(
+    data_dir: &Path,
+) -> Result<ResolvedAiProviderSecret, AppError> {
+    let mut file = load_config(data_dir)?;
+    normalize_ai_providers(&mut file);
+
+    let view = ai_providers_view(&file);
+    let active_id = view.active_provider.ok_or_else(|| {
+        AppError::AiChatbot(
+            "Nenhum provedor de IA configurado. Configure uma chave de API ou provedor local nas Configurações de IA."
+                .into(),
+        )
+    })?;
+
+    let meta = find_ai_provider_meta(&active_id).ok_or_else(|| {
+        AppError::AiChatbot(format!("Provedor ativo inválido: '{active_id}'."))
+    })?;
+    let cfg = file.ai_providers.get(&active_id).cloned().unwrap_or_default();
+    let model = cfg
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|m| {
+            if meta.id == "gemini" {
+                resolve_gemini_model(Some(m)).to_string()
+            } else {
+                m.to_string()
+            }
+        })
+        .unwrap_or_else(|| meta.default_model.to_string());
+    let base_url = cfg
+        .base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| meta.default_base_url.to_string());
+    let name = if meta.id == "custom" {
+        cfg.custom_label
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string)
+            .unwrap_or_else(|| meta.name.to_string())
+    } else {
+        meta.name.to_string()
+    };
+
+    Ok(ResolvedAiProviderSecret {
+        provider_id: meta.id.to_string(),
+        name,
+        protocol: meta.protocol.to_string(),
+        api_key: cfg
+            .api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string),
+        model,
+        base_url,
+        supports_native_image: meta.supports_native_image,
+        is_local: meta.is_local,
+    })
+}
+
 /// Constrói a visão pública do token Gemini (FR-001, FR-002: nunca expõe a chave completa).
 pub fn gemini_token_view(file: &SyncConfigFile) -> GeminiTokenStatusView {
+    let mut normalized = file.clone();
+    normalize_ai_providers(&mut normalized);
+    let gem = normalized.ai_providers.get("gemini");
+    let key = gem.and_then(|g| g.api_key.clone()).or_else(|| file.gemini_token.clone());
+    let model = gem
+        .and_then(|g| g.model.as_deref())
+        .or(file.gemini_model.as_deref());
     GeminiTokenStatusView {
-        has_token: file.gemini_token.is_some(),
-        token_hint: token_hint(&file.gemini_token),
-        model: resolve_gemini_model(file.gemini_model.as_deref()).to_string(),
+        has_token: key.is_some(),
+        token_hint: token_hint(&key),
+        model: resolve_gemini_model(model).to_string(),
     }
 }
 
@@ -823,28 +1543,18 @@ pub fn save_gemini_token(
     token: &str,
     model: Option<&str>,
 ) -> Result<GeminiTokenStatusView, AppError> {
-    let token = token.trim();
-    let mut file = load_config(data_dir)?;
-    if token.is_empty() {
-        if file.gemini_token.is_none() {
-            return Err(AppError::SyncConfig(
-                "Chave de API do Gemini não pode ficar vazia.".into(),
-            ));
-        }
+    let token_opt = if token.trim().is_empty() {
+        None
     } else {
-        file.gemini_token = Some(token.to_string());
-    }
-    let resolved = resolve_gemini_model(model);
-    file.gemini_model = Some(resolved.to_string());
-    save_config(data_dir, &file)?;
-    Ok(gemini_token_view(&file))
+        Some(token.trim())
+    };
+    save_ai_provider(data_dir, "gemini", token_opt, model, None, None, false)?;
+    gemini_token_status(data_dir)
 }
 
 /// Remove a chave do Gemini de `sync_config.json`.
 pub fn remove_gemini_token(data_dir: &Path) -> Result<(), AppError> {
-    let mut file = load_config(data_dir)?;
-    file.gemini_token = None;
-    save_config(data_dir, &file)?;
+    let _ = remove_ai_provider(data_dir, "gemini")?;
     Ok(())
 }
 
@@ -980,6 +1690,105 @@ mod tests {
         // Tentar salvar token vazio sem token previo falha
         let err_empty = save_gemini_token(d.path(), "   ", Some("gemini-3.8-flash"));
         assert!(err_empty.is_err());
+    }
+
+    #[test]
+    fn multi_provider_migra_gemini_legado_salva_troca_e_promove_ao_remover() {
+        let d = dir();
+        // Simula sync_config.json legado apenas com gemini_token
+        let legacy_cfg = SyncConfigFile {
+            gemini_token: Some("AIzaSyLegacyKey9876".into()),
+            gemini_model: Some("gemini-3.8-flash".into()),
+            ..Default::default()
+        };
+        save_config(d.path(), &legacy_cfg).unwrap();
+
+        let state = ai_providers_status(d.path()).unwrap();
+        assert_eq!(state.active_provider.as_deref(), Some("gemini"));
+        assert_eq!(state.providers.len(), 13);
+        let gem = state.providers.iter().find(|p| p.id == "gemini").unwrap();
+        assert!(gem.configured);
+        assert_eq!(gem.token_hint.as_deref(), Some("9876"));
+
+        // Salva OpenAI, Claude, Mistral, OpenCode Zen, Ollama e Custom
+        let s2 = save_ai_provider(
+            d.path(),
+            "openai",
+            Some("sk-proj-secret-openai-1111"),
+            Some("gpt-4o"),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert_eq!(s2.active_provider.as_deref(), Some("openai"));
+        assert_eq!(s2.active_model.as_deref(), Some("gpt-4o"));
+
+        let s3 = save_ai_provider(
+            d.path(),
+            "anthropic",
+            Some("sk-ant-secret-claude-2222"),
+            Some("claude-3-5-sonnet-latest"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(s3.active_provider.as_deref(), Some("openai"));
+
+        save_ai_provider(
+            d.path(),
+            "opencode",
+            Some("oc-zen-secret-3333"),
+            Some("gpt-5-nano"),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+
+        save_ai_provider(
+            d.path(),
+            "ollama",
+            None,
+            Some("llama3.2"),
+            Some("http://localhost:11434/v1"),
+            None,
+            false,
+        )
+        .unwrap();
+
+        let s_custom = save_ai_provider(
+            d.path(),
+            "custom",
+            Some("custom-secret-4444"),
+            Some("my-model"),
+            Some("https://ai.meu-servidor.local/v1/"),
+            Some("Meu Servidor IA"),
+            false,
+        )
+        .unwrap();
+        let custom = s_custom.providers.iter().find(|p| p.id == "custom").unwrap();
+        assert!(custom.configured);
+        assert_eq!(custom.name, "Meu Servidor IA");
+        assert_eq!(custom.base_url, "https://ai.meu-servidor.local/v1");
+
+        // Nenhuma chave completa aparece na view serializada
+        let json = serde_json::to_string(&s_custom).unwrap();
+        assert!(!json.contains("AIzaSyLegacyKey9876"));
+        assert!(!json.contains("sk-proj-secret-openai-1111"));
+        assert!(!json.contains("sk-ant-secret-claude-2222"));
+        assert!(!json.contains("oc-zen-secret-3333"));
+        assert!(!json.contains("custom-secret-4444"));
+
+        // Troca provedor ativo global
+        let switched = set_active_ai_provider(d.path(), "anthropic", Some("claude-3-7-sonnet-latest")).unwrap();
+        assert_eq!(switched.active_provider.as_deref(), Some("anthropic"));
+        assert_eq!(switched.active_model.as_deref(), Some("claude-3-7-sonnet-latest"));
+
+        // Remover o provedor ativo promove automaticamente outro configurado
+        let after_rm = remove_ai_provider(d.path(), "anthropic").unwrap();
+        assert_eq!(after_rm.active_provider.as_deref(), Some("gemini"));
     }
 
     #[test]
@@ -1447,6 +2256,94 @@ mod tests {
             loaded.project("horizon_v2").unwrap().path,
             DEFAULT_HORIZON_V2_CURATION_PATH
         );
+    }
+
+    #[test]
+    fn horizon_v2_defaults_last_source_url_to_horizon_etl_exports_canonical_and_preserves_custom() {
+        // Sem configuração salva -> preenche URL padrão do exports_canonical.zip no horizon_etl.
+        let empty_default = effective_project_config("horizon_v2", &SyncConfigFile::default());
+        assert_eq!(
+            empty_default.last_source_url.as_deref(),
+            Some(DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL)
+        );
+        assert!(normalize_url(DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL).is_ok());
+
+        // Horizon legado não recebe esse default.
+        let legacy_default = effective_project_config("horizon", &SyncConfigFile::default());
+        assert_eq!(legacy_default.last_source_url, None);
+
+        // Com repo configurado e last_source_url vazio -> preenche o default.
+        let mut with_repo_blank_url = SyncConfigFile::default();
+        with_repo_blank_url.projects.insert(
+            "horizon_v2".into(),
+            ProjectSyncConfig {
+                repo: "ifesserra-lab/horizon_etl".into(),
+                branch: "main".into(),
+                path: DEFAULT_HORIZON_V2_CURATION_PATH.into(),
+                last_source_url: Some("   ".into()),
+            },
+        );
+        let filled = effective_project_config("horizon_v2", &with_repo_blank_url);
+        assert_eq!(
+            filled.last_source_url.as_deref(),
+            Some(DEFAULT_HORIZON_V2_EXPORTS_CANONICAL_URL)
+        );
+
+        // Quando o usuário editou/salvou outra URL, ela é preservada.
+        let custom_url =
+            "https://github.com/outro/repo/blob/develop/data/exports/exports_canonical.zip";
+        let mut with_custom = SyncConfigFile::default();
+        with_custom.projects.insert(
+            "horizon_v2".into(),
+            ProjectSyncConfig {
+                repo: "outro/repo".into(),
+                branch: "develop".into(),
+                path: DEFAULT_HORIZON_V2_CURATION_PATH.into(),
+                last_source_url: Some(custom_url.into()),
+            },
+        );
+        let preserved = effective_project_config("horizon_v2", &with_custom);
+        assert_eq!(preserved.last_source_url.as_deref(), Some(custom_url));
+    }
+
+    #[test]
+    fn egressos_defaults_last_source_url_to_dados_folder_and_preserves_custom() {
+        let empty_default = effective_project_config("egressos", &SyncConfigFile::default());
+        assert_eq!(
+            empty_default.last_source_url.as_deref(),
+            Some(DEFAULT_EGRESSOS_SOURCE_URL)
+        );
+        assert!(normalize_egressos_source(DEFAULT_EGRESSOS_SOURCE_URL).is_ok());
+
+        let mut with_repo_blank_url = SyncConfigFile::default();
+        with_repo_blank_url.projects.insert(
+            "egressos".into(),
+            ProjectSyncConfig {
+                repo: "ifesserra-lab/egressos".into(),
+                branch: "main".into(),
+                path: "dados".into(),
+                last_source_url: Some("   ".into()),
+            },
+        );
+        let filled = effective_project_config("egressos", &with_repo_blank_url);
+        assert_eq!(
+            filled.last_source_url.as_deref(),
+            Some(DEFAULT_EGRESSOS_SOURCE_URL)
+        );
+
+        let custom_url = "https://github.com/outro/egressos/tree/develop/dados";
+        let mut with_custom = SyncConfigFile::default();
+        with_custom.projects.insert(
+            "egressos".into(),
+            ProjectSyncConfig {
+                repo: "outro/egressos".into(),
+                branch: "develop".into(),
+                path: "dados".into(),
+                last_source_url: Some(custom_url.into()),
+            },
+        );
+        let preserved = effective_project_config("egressos", &with_custom);
+        assert_eq!(preserved.last_source_url.as_deref(), Some(custom_url));
     }
 }
 

@@ -1,40 +1,8 @@
 ---
-// SEP-033 / SEP-035 (FR-001..FR-002): página principal pós-login com seleção
-// entre Horizon, SRC e Egressos. Nenhuma base é carregada antes da escolha.
-import ProjectSelector from '../components/ProjectSelector.jsx';
-
-const PROJECTS = [
-  {
-    id: 'horizon-v2',
-    title: 'Horizon',
-    description: 'Nova versão das tabelas canônicas do DataLake (15 abas de curadoria e enriquecimento SIGPesq)',
-    href: '/horizon',
-  },
-  {
-    id: 'horizon',
-    title: 'Horizon Legacy',
-    description: 'Tabelas canônicas legadas do DataLake (15 abas de curadoria)',
-    href: '/dashboard',
-  },
-  {
-    id: 'src',
-    title: 'SRC',
-    description: 'JSON consolidado do SRC/Ifes (ações de extensão e ensino)',
-    href: '/src',
-  },
-  {
-    id: 'egressos',
-    title: 'Egressos',
-    description: 'Painel de carreira e renda dos egressos do IFES Campus Serra (21 tabelas JSON da pasta dados/)',
-    href: '/egressos',
-  },
-  {
-    id: 'egressos-dados',
-    title: 'Egressos — Dados',
-    description: 'Área restrita à organização GitHub ifesserra-lab (acesso exclusivo via GitHub Token)',
-    href: '/egressos-dados',
-  },
-];
+// SEP-033 / SEP-035 / SEP-043: página principal pós-login com seleção entre as
+// 5 abas de dados (Horizon, Horizon Legacy, SRC, Egressos, Egressos — Dados) e
+// a 6ª aba dedicada de Assistente Analítico Global (IA Global).
+import ProjectSelector, { DEFAULT_PROJECTS } from '../components/ProjectSelector.jsx';
 ---
 <html lang="pt-BR">
   <head>
@@ -88,6 +56,6 @@ const PROJECTS = [
         Os dados de cada projeto são mantidos separados.
       </p>
     </header>
-    <ProjectSelector client:load projects={PROJECTS} />
+    <ProjectSelector client:load projects={DEFAULT_PROJECTS} />
   </body>
 </html>

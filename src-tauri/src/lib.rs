@@ -1,5 +1,7 @@
 pub mod analytics;
 pub mod ai_chatbot;
+pub mod ai_cross_tab;
+pub mod ai_providers;
 pub mod auth;
 pub mod commands;
 pub mod crud;
@@ -168,9 +170,19 @@ pub fn run() {
             commands::gemini_save_token,
             commands::gemini_test_token,
             commands::gemini_remove_token,
+            commands::ai_providers_status,
+            commands::ai_provider_save,
+            commands::ai_provider_set_active,
+            commands::ai_provider_test,
+            commands::ai_provider_remove,
             commands::ai_list_messages,
             commands::ai_send_message,
             commands::ai_clear_messages,
+            commands::ai_global_overview,
+            commands::ai_send_global_message,
+            commands::ai_list_global_pinned_charts,
+            commands::ai_pin_global_chart,
+            commands::ai_delete_global_pinned_chart,
             commands::egressos_dados_login,
             commands::egressos_dados_status,
             commands::egressos_dados_logout,
@@ -262,6 +274,8 @@ pub(crate) const ROUTES: &[&str] = &[
     "/src/assistente",
     "/egressos/assistente",
     "/egressos-dados/assistente",
+    "/ia-global",
+    "/ia-global/graficos",
 ];
 
 #[cfg(test)]
@@ -318,12 +332,13 @@ mod tests {
     /// `frontend/src/pages/dashboard/` ou `frontend/src/pages/horizon/` sem entrar
     /// em ROUTES, a contagem denuncia.
     /// SEP-043: + /egressos-dados/listagens (47). SEP-042: raiz + login + projects + dashboard (1 + 15 + 1) + horizon (1 + 15 + 1) + src (3) + egressos (3) + egressos-dados (4) = 47.
+    /// SEP-043: +2 rotas da 6ª aba IA Global (/ia-global e /ia-global/graficos) = 49.
     #[test]
     fn contagem_de_rotas_bate_com_o_menu_lateral() {
         assert_eq!(
             ROUTES.len(),
-            47,
-            "ROUTES deve cobrir raiz + login + projects + dashboard (17) + horizon (17) + /src (3) + /egressos (3) + /egressos-dados (4)"
+            49,
+            "ROUTES deve cobrir raiz + login + projects + dashboard (17) + horizon (17) + /src (3) + /egressos (3) + /egressos-dados (4) + /ia-global (2)"
         );
     }
 

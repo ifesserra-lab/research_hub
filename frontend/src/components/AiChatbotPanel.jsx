@@ -1,6 +1,55 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { apiFetch } from '../services/api.js';
 import GeminiTokenDialog from './GeminiTokenDialog.jsx';
+import AiProvidersDialog from './AiProvidersDialog.jsx';
+
+export function downloadChartAsPng(chart) {
+  const safeName = (chart?.title || 'grafico-researchhub')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '') || 'grafico-researchhub';
+
+  const triggerDownload = (href, ext = 'png') => {
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = `${safeName}.${ext}`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
+  if (chart?.image_data_url && chart.image_data_url.startsWith('data:image/svg+xml')) {
+    try {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = (img.width || 880) * 2;
+          canvas.height = (img.height || 460) * 2;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.scale(2, 2);
+            ctx.drawImage(img, 0, 0);
+            triggerDownload(canvas.toDataURL('image/png'), 'png');
+            return;
+          }
+        } catch {}
+        triggerDownload(chart.image_data_url, 'svg');
+      };
+      img.onerror = () => triggerDownload(chart.image_data_url, 'svg');
+      img.src = chart.image_data_url;
+      return;
+    } catch {
+      triggerDownload(chart.image_data_url, 'svg');
+      return;
+    }
+  }
+  if (chart?.image_data_url) {
+    triggerDownload(chart.image_data_url, 'png');
+  }
+}
 
 const SCOPE_SUGGESTIONS = {
   'horizon-v2': [
@@ -426,7 +475,9 @@ export default function AiChatbotPanel({
   const [messages, setMessages] = useState([]);
   const [inputMessage, setInputMessage] = useState('');
   const [tokenStatus, setTokenStatus] = useState({ has_token: false, token_hint: null, model: 'gemini-3.8-flash' });
+  const [providersState, setProvidersState] = useState(null);
   const [isTokenDialogOpen, setIsTokenDialogOpen] = useState(false);
+  const [isProvidersDialogOpen, setIsProvidersDialogOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [pinnedSuccess, setPinnedSuccess] = useState({});
@@ -447,10 +498,46 @@ export default function AiChatbotPanel({
 
   async function loadTokenStatus() {
     try {
+      const prov = await apiFetch('/ai/providers');
+      if (prov && Array.isArray(prov.providers)) {
+        setProvidersState(prov);
+        const active = prov.providers.find((p) => p.id === prov.active_provider);
+        setTokenStatus({
+          has_token: Boolean(prov.active_provider),
+          token_hint: active?.token_hint ?? null,
+          model: prov.active_model || active?.model || 'gemini-3.8-flash',
+        });
+        return;
+      }
+    } catch {
+      // Fallback para ambientes de teste que mockam apenas /gemini/token
+    }
+    try {
       const res = await apiFetch('/gemini/token');
       if (res) setTokenStatus(res);
     } catch {
       // Ignora erro inicial
+    }
+  }
+
+  async function handleQuickSwitchProvider(providerId) {
+    if (!providerId) return;
+    try {
+      const updated = await apiFetch('/ai/providers/active', {
+        method: 'POST',
+        body: JSON.stringify({ provider_id: providerId }),
+      });
+      if (updated && Array.isArray(updated.providers)) {
+        setProvidersState(updated);
+        const active = updated.providers.find((p) => p.id === updated.active_provider);
+        setTokenStatus({
+          has_token: Boolean(updated.active_provider),
+          token_hint: active?.token_hint ?? null,
+          model: updated.active_model || active?.model || 'gemini-3.8-flash',
+        });
+      }
+    } catch (err) {
+      setError(err?.message || 'Falha ao trocar provedor de IA.');
     }
   }
 
@@ -1121,13 +1208,31 @@ export default function AiChatbotPanel({
         </div>
 
         <div className="flex items-center gap-2">
+          {providersState?.providers?.some((p) => p.configured) && (
+            <select
+              aria-label="Provedor de IA ativo"
+              value={providersState.active_provider || ''}
+              onChange={(e) => handleQuickSwitchProvider(e.target.value)}
+              className="px-2 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-lg"
+            >
+              {providersState.providers
+                .filter((p) => p.configured)
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name} ({p.model})
+                  </option>
+                ))}
+            </select>
+          )}
           <button
             type="button"
-            onClick={() => setIsTokenDialogOpen(true)}
+            onClick={() =>
+              providersState ? setIsProvidersDialogOpen(true) : setIsTokenDialogOpen(true)
+            }
             className="px-2.5 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 rounded-lg border border-slate-300 transition-colors flex items-center gap-1.5"
           >
             <span>🔑</span>
-            <span>Chave Gemini</span>
+            <span>{providersState ? 'Provedores IA' : 'Chave Gemini'}</span>
           </button>
           {messages.length > 0 && (
             <button
@@ -1423,7 +1528,26 @@ export default function AiChatbotPanel({
         </button>
       </form>
 
-      {/* Diálogo de configuração de Token Gemini */}
+      {/* Diálogo unificado Multi-Provedor de IA (SEP-043) */}
+      <AiProvidersDialog
+        isOpen={isProvidersDialogOpen}
+        onClose={() => setIsProvidersDialogOpen(false)}
+        onProvidersChanged={(updated) => {
+          if (updated && Array.isArray(updated.providers)) {
+            setProvidersState(updated);
+            const active = updated.providers.find((p) => p.id === updated.active_provider);
+            setTokenStatus({
+              has_token: Boolean(updated.active_provider),
+              token_hint: active?.token_hint ?? null,
+              model: updated.active_model || active?.model || 'gemini-3.8-flash',
+            });
+          } else {
+            loadTokenStatus();
+          }
+        }}
+      />
+
+      {/* Diálogo de configuração de Token Gemini (retrocompatibilidade) */}
       <GeminiTokenDialog
         isOpen={isTokenDialogOpen}
         onClose={() => setIsTokenDialogOpen(false)}

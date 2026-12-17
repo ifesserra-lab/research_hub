@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/010_horizon_v2_horizon_id.sql"),
     include_str!("../migrations/011_horizon_curation_operations.sql"),
     include_str!("../migrations/012_project_curation_operations.sql"),
+    include_str!("../migrations/013_global_pinned_charts.sql"),
 ];
 
 pub const DEFAULT_ADMIN_USERNAME: &str = "admin@admin.com";
@@ -66,6 +67,7 @@ const IDEMPOTENT_TABLE_MIGRATIONS: &[(usize, &[&str])] = &[
     (9, &["lc_arquivos", "lc_pessoas", "lc_matriculas", "lc_matricula_periodos"]),
     (11, &["hv2_curation_operations"]),
     (12, &["project_curation_operations"]),
+    (13, &["global_pinned_charts"]),
 ];
 
 fn verify_and_repair_schema(conn: &Connection, current: usize) -> Result<(), AppError> {
@@ -183,8 +185,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            count, 46,
-            "esperado 46 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations + 1 project_curation_operations)"
+            count, 47,
+            "esperado 47 tabelas (15 exportadas Legacy + admins + 3 SRC + 2 Egressos + 2 Egressos-Dados + 15 Horizon v2 + 1 custom_dashboard_charts + 1 ai_chat_messages + 4 listagens-cota + 1 hv2_curation_operations + 1 project_curation_operations + 1 global_pinned_charts)"
         );
     }
 
@@ -813,5 +815,37 @@ mod tests {
             .query_row("SELECT name FROM campuses WHERE id = 1", [], |r| r.get(0))
             .unwrap();
         assert_eq!(campus_name_after, "Serra");
+    }
+
+    #[test]
+    fn migration_013_creates_global_pinned_charts_table() {
+        let conn = open_in_memory().unwrap();
+        let user_version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(user_version, 13);
+        let cols = table_columns(&conn, "global_pinned_charts");
+        for expected in [
+            "id",
+            "title",
+            "subtitle",
+            "kind",
+            "source_scopes",
+            "cross_dimension",
+            "chart_json",
+            "image_data_url",
+            "created_at",
+        ] {
+            assert!(
+                cols.contains(&expected.to_string()),
+                "coluna '{expected}' ausente em global_pinned_charts"
+            );
+        }
+        let idx_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'idx_global_pinned_charts_created'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 1);
     }
 }

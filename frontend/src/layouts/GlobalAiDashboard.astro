@@ -1,0 +1,92 @@
+---
+// src/layouts/GlobalAiDashboard.astro — Layout dedicado da 6ª aba (IA Global /ia-global/*)
+const currentPath = Astro.url.pathname.replace(/\/+$/, '') || '/ia-global';
+---
+<html lang="pt-br">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Portal Admin - IA Global</title>
+  </head>
+  <body class="m-0 font-sans antialiased bg-slate-50 text-slate-900 flex min-h-screen">
+    <div class="w-64 bg-slate-900 text-white flex flex-col min-h-screen shrink-0">
+      <div class="p-6 border-b border-slate-800 flex items-center gap-3">
+        <img src="/logo-icon.svg" alt="ResearchHub Logo" class="w-7 h-7" />
+        <div>
+          <h2 class="text-xl font-bold tracking-tight">ResearchHub</h2>
+          <span class="text-xs text-sky-400 font-medium">IA Global • 6ª Aba</span>
+        </div>
+      </div>
+      <nav class="flex-1 px-4 py-6 overflow-y-auto">
+        <ul class="space-y-1.5">
+          <li>
+            <a
+              href="/ia-global"
+              class={`block px-3 py-2.5 rounded-md transition-colors font-medium ${
+                currentPath === '/ia-global'
+                  ? 'bg-sky-600/30 text-sky-200 border border-sky-500/40'
+                  : 'text-slate-200 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              💬 Chat Global
+            </a>
+          </li>
+          <li>
+            <a
+              href="/ia-global/graficos"
+              class={`block px-3 py-2.5 rounded-md transition-colors font-medium ${
+                currentPath === '/ia-global/graficos'
+                  ? 'bg-sky-600/30 text-sky-200 border border-sky-500/40'
+                  : 'text-slate-200 hover:bg-slate-800 hover:text-white'
+              }`}
+            >
+              📊 Gráficos Fixados
+            </a>
+          </li>
+        </ul>
+
+        <div class="mt-8 px-3">
+          <p class="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
+            Bases Integradas
+          </p>
+          <ul class="space-y-1 text-xs text-slate-300">
+            <li><a href="/horizon" class="hover:text-white">• Horizon</a></li>
+            <li><a href="/dashboard" class="hover:text-white">• Horizon Legacy</a></li>
+            <li><a href="/src" class="hover:text-white">• SRC</a></li>
+            <li><a href="/egressos" class="hover:text-white">• Egressos</a></li>
+            <li><a href="/egressos-dados" class="hover:text-white">• Egressos — Dados</a></li>
+          </ul>
+        </div>
+      </nav>
+      <div class="p-4 border-t border-slate-800 space-y-1">
+        <a href="/projects" class="block px-3 py-2 rounded-md text-slate-300 hover:bg-slate-800 hover:text-white transition-colors">↩ Trocar projeto</a>
+        <a href="#" id="logout" class="block px-3 py-2 rounded-md hover:bg-red-900/50 text-red-400 transition-colors">Sair</a>
+      </div>
+    </div>
+    <div class="flex-1 p-8 overflow-auto">
+      <div class="max-w-7xl mx-auto">
+        <slot />
+      </div>
+    </div>
+    <script>
+      import { invoke } from '@tauri-apps/api/core';
+      (async () => {
+        try {
+          const { authenticated } = await invoke<{ authenticated: boolean }>('session_status');
+          if (!authenticated) {
+            localStorage.removeItem('token');
+            window.location.replace('/login');
+          }
+        } catch {}
+      })();
+
+      document.getElementById('logout')?.addEventListener('click', async (e) => {
+        e.preventDefault();
+        try { await invoke('logout'); } catch {}
+        localStorage.removeItem('token');
+        window.location.href = '/login';
+      });
+    </script>
+  </body>
+</html>

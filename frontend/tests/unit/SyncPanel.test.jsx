@@ -806,6 +806,92 @@ describe('SyncPanel (Egressos - US4)', () => {
     const link = skippedBox.querySelector('a[href="/horizon/curadoria"]');
     expect(link).toBeTruthy();
   });
+
+  it('pre-fills horizon_v2 URL input with default exports_canonical link when last_source_url is null and allows editing', async () => {
+    const defaultUrl =
+      'https://github.com/ifesserra-lab/horizon_etl/blob/main/data/exports/exports_canonical.zip';
+    const customUrl =
+      'https://github.com/outro-owner/horizon_etl/blob/feature/data/exports/exports_canonical.zip';
+
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: '',
+        branch: '',
+        path: 'data/curation/horizon_curations.json',
+        last_source_url: null,
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_rows: 42,
+        tables: [{ table: 'hv2_campuses', rows: 2 }],
+        snapshot: '/dados/snapshots/hub-456.db',
+      });
+
+    render(<SyncPanel project="horizon_v2" allowUpload={true} />);
+
+    const input = await screen.findByRole('textbox', { name: /url do arquivo/i });
+    await waitFor(() => {
+      expect(input.value).toBe(defaultUrl);
+    });
+
+    fireEvent.change(input, { target: { value: customUrl } });
+    expect(input.value).toBe(customUrl);
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/download', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: 'horizon_v2',
+          url: customUrl,
+        }),
+      });
+    });
+  });
+
+  it('pre-fills egressos URL input with default dados folder link when last_source_url is null and allows editing', async () => {
+    const defaultUrl = 'https://github.com/ifesserra-lab/egressos/tree/main/dados';
+    const customUrl = 'https://github.com/outro-owner/egressos/tree/develop/dados';
+
+    mockApiFetch
+      .mockResolvedValueOnce({
+        repo: '',
+        branch: '',
+        path: '',
+        last_source_url: null,
+        has_token: true,
+        token_hint: '1234',
+      })
+      .mockResolvedValueOnce({
+        total_files: 21,
+        total_rows: 1142,
+        snapshot: 'egressos-pre-import.db',
+      });
+
+    render(<SyncPanel project="egressos" allowUpload={false} />);
+
+    const input = await screen.findByRole('textbox', { name: /url do arquivo/i });
+    await waitFor(() => {
+      expect(input.value).toBe(defaultUrl);
+    });
+
+    fireEvent.change(input, { target: { value: customUrl } });
+    expect(input.value).toBe(customUrl);
+
+    fireEvent.click(screen.getByRole('button', { name: /baixar e importar/i }));
+
+    await waitFor(() => {
+      expect(mockApiFetch).toHaveBeenCalledWith('/github/download', {
+        method: 'POST',
+        body: JSON.stringify({
+          project: 'egressos',
+          url: customUrl,
+        }),
+      });
+    });
+  });
 });
 
 

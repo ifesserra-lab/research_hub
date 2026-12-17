@@ -15,6 +15,7 @@ pub const VALID_SCOPES: &[&str] = &[
     "src",
     "egressos",
     "egressos-dados",
+    "global",
 ];
 
 pub fn validate_scope(scope: &str) -> Result<(), AppError> {
@@ -26,6 +27,16 @@ pub fn validate_scope(scope: &str) -> Result<(), AppError> {
             VALID_SCOPES
         )))
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
+pub struct CrossTabSeries {
+    pub scope: String,
+    pub label: String,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub values: Vec<usize>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -43,6 +54,14 @@ pub struct GeneratedChartPayload {
     pub items: Vec<ChartItem>,
     #[serde(default)]
     pub image_data_url: Option<String>,
+    #[serde(default)]
+    pub source_scopes: Vec<String>,
+    #[serde(default)]
+    pub cross_dimension: Option<String>,
+    #[serde(default)]
+    pub categories: Vec<String>,
+    #[serde(default)]
+    pub series: Vec<CrossTabSeries>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -159,6 +178,84 @@ pub struct GeminiChartProposal {
     pub metric_field: Option<String>,
     #[serde(default)]
     pub items: Vec<GeminiChartItemProposal>,
+    #[serde(default)]
+    pub source_scopes: Vec<String>,
+    #[serde(default)]
+    pub cross_dimension: Option<String>,
+}
+
+/// Constrói o prompt de sistema analítico para uma das 5 abas individuais,
+/// reutilizado por todos os provedores de IA (SEP-043).
+pub fn build_system_prompt_for_workspace(ctx: &WorkspaceAiContext) -> String {
+    format!(
+        "Você é o assistente inteligente de IA analítica de dados do ResearchHub (Portal do Professor IFES Serra).
+Você está respondendo perguntas sobre a aba ativa '{scope}' ({proj}).
+Total de registros no banco: {total}.
+Tabelas e contagens locais: {counts:?}.
+Esquema e entidades disponíveis: {notes:?}.
+
+DIRETRIZES FUNDAMENTAIS DE RESPOSTA:
+1. Responda SEMPRE em português claro, profissional e estruturado com Markdown.
+2. Formate SEMPRE tabelas comparativas e resumos em tabelas Markdown com colunas (ex: '| Categoria | Quantidade | Percentual |') para facilitar a leitura.
+3. ANÁLISE INTEGRADA DE MÚLTIPLAS TABELAS:
+   - Se a sua resposta contiver mais de uma tabela, analise, comente e correlacione TODAS as tabelas geradas.
+4. GERAÇÃO DE IMAGENS E GRÁFICOS:
+   - SEMPRE QUE O USUÁRIO SOLICITAR 'imagem', 'img', 'infográfico', 'gráfico', 'tabela' ou pedir dados quantitativos ou visuais:
+     Inclua pelo menos 1 gráfico no array 'charts' com os rótulos e contagens numéricas exatas em 'items'.
+5. NUNCA exponha dados sensíveis como CPFs ou e-mails pessoais.
+6. Retorne SEMPRE a resposta estritamente em formato JSON válido:
+{{
+  \"answer_markdown\": \"sua resposta completa em markdown, incluindo tabelas com pipes |...\",
+  \"charts\": [
+    {{
+      \"title\": \"Título Descritivo do Gráfico\",
+      \"subtitle\": \"Subtítulo ou filtro aplicado\",
+      \"kind\": \"bar\",
+      \"entity\": \"initiatives\",
+      \"group_by\": \"campus\",
+      \"metric\": \"count\",
+      \"items\": [
+        {{ \"label\": \"Categoria A\", \"count\": 45 }},
+        {{ \"label\": \"Categoria B\", \"count\": 30 }}
+      ]
+    }}
+  ]
+}}",
+        scope = ctx.scope,
+        proj = ctx.project_name,
+        total = ctx.total_records,
+        counts = ctx.table_counts,
+        notes = ctx.summary_notes
+    )
+}
+
+/// Extrai `answer_markdown` e `charts` de uma resposta JSON (pura ou cercada por bloco ```json),
+/// com fallback gracioso para texto Markdown puro quando modelos menores não retornam JSON estrito.
+pub fn parse_structured_ai_response(raw: &str) -> (String, Vec<GeminiChartProposal>) {
+    let trimmed = raw.trim();
+    let candidate = if let Some(start) = trimmed.find("```json") {
+        let rest = &trimmed[start + 7..];
+        rest.find("```").map(|end| rest[..end].trim()).unwrap_or(trimmed)
+    } else if let Some(start) = trimmed.find("```") {
+        let rest = &trimmed[start + 3..];
+        rest.find("```").map(|end| rest[..end].trim()).unwrap_or(trimmed)
+    } else if let (Some(first), Some(last)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if last > first {
+            &trimmed[first..=last]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+
+    if let Ok(parsed) = serde_json::from_str::<GeminiStructuredAnswer>(candidate) {
+        if !parsed.answer_markdown.trim().is_empty() || !parsed.charts.is_empty() {
+            return (parsed.answer_markdown, parsed.charts);
+        }
+    }
+
+    (trimmed.to_string(), Vec::new())
 }
 
 fn default_chart_kind() -> String {
@@ -1145,6 +1242,7 @@ fn build_proposal_from_table(
         metric: "count".to_string(),
         metric_field: None,
         items,
+        ..Default::default()
     })
 }
 
@@ -1284,6 +1382,10 @@ pub fn evaluate_charts_and_infographic(
             filter_spec: FilterSpec::default(),
             items: calculated_items,
             image_data_url: chart_image,
+            source_scopes: vec![scope.to_string()],
+            cross_dimension: None,
+            categories: Vec::new(),
+            series: Vec::new(),
         });
     }
 
@@ -1646,6 +1748,10 @@ mod tests {
                 percentage: 100.0,
             }],
             image_data_url: None,
+            source_scopes: vec!["horizon-v2".to_string()],
+            cross_dimension: None,
+            categories: Vec::new(),
+            series: Vec::new(),
         };
 
         let assistant_msg = insert_message(
@@ -1683,6 +1789,51 @@ mod tests {
         clear_messages_by_scope(&conn, "horizon-v2").unwrap();
         assert_eq!(list_messages_by_scope(&conn, "horizon-v2").unwrap().len(), 0);
         assert_eq!(list_messages_by_scope(&conn, "src").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn escopo_global_isolado_e_limpeza_preserva_outras_abas_e_pinned() {
+        let conn = open_in_memory().unwrap();
+        validate_scope("global").unwrap();
+
+        insert_message(&conn, "global", "user", "Compare Horizon e SRC", &[], None).unwrap();
+        insert_message(&conn, "horizon-v2", "user", "Pergunta da aba Horizon", &[], None).unwrap();
+
+        let pinned = crate::ai_cross_tab::pin_global_chart(
+            &conn,
+            &crate::ai_cross_tab::PinGlobalChartInput {
+                title: "Gráfico Fixado Global".into(),
+                subtitle: None,
+                kind: "grouped_bar".into(),
+                source_scopes: vec!["horizon-v2".into(), "src".into()],
+                cross_dimension: Some("campus".into()),
+                chart: GeneratedChartPayload {
+                    title: "Gráfico Fixado Global".into(),
+                    subtitle: None,
+                    kind: "grouped_bar".into(),
+                    entity: "global".into(),
+                    group_by: "campus".into(),
+                    metric: "count".into(),
+                    metric_field: None,
+                    filter_spec: FilterSpec::default(),
+                    items: Vec::new(),
+                    image_data_url: None,
+                    source_scopes: vec!["horizon-v2".into(), "src".into()],
+                    cross_dimension: Some("campus".into()),
+                    categories: vec!["Serra".into()],
+                    series: Vec::new(),
+                },
+                image_data_url: None,
+            },
+        )
+        .unwrap();
+
+        clear_messages_by_scope(&conn, "global").unwrap();
+        assert!(list_messages_by_scope(&conn, "global").unwrap().is_empty());
+        assert_eq!(list_messages_by_scope(&conn, "horizon-v2").unwrap().len(), 1);
+        let pinned_after = crate::ai_cross_tab::list_global_pinned_charts(&conn).unwrap();
+        assert_eq!(pinned_after.len(), 1);
+        assert_eq!(pinned_after[0].id, pinned.id);
     }
 
     #[test]
@@ -1965,6 +2116,7 @@ mod tests {
                         percentage: None,
                     },
                 ],
+                ..Default::default()
             },
             GeminiChartProposal {
                 title: "Top Campi em Iniciativas".into(),
@@ -1990,6 +2142,7 @@ mod tests {
                         percentage: None,
                     },
                 ],
+                ..Default::default()
             },
         ];
 
@@ -2109,7 +2262,7 @@ mod lc_exclusao {
     fn nenhum_escopo_novo_foi_adicionado() {
         assert_eq!(
             VALID_SCOPES,
-            &["horizon-v2", "horizon", "src", "egressos", "egressos-dados"]
+            &["horizon-v2", "horizon", "src", "egressos", "egressos-dados", "global"]
         );
         assert!(validate_scope("listagens-cota").is_err());
         assert!(validate_scope("lc_matriculas").is_err());
@@ -2120,6 +2273,9 @@ mod lc_exclusao {
         let conn = crate::db::open_in_memory().unwrap();
         semear_sentinelas_lc(&conn);
         for scope in VALID_SCOPES {
+            if *scope == "global" {
+                continue;
+            }
             let ctx = build_workspace_context(&conn, scope, "quantos bolsistas por cota?").unwrap();
             let json = serde_json::to_string(&ctx).unwrap();
             assert!(!json.contains(SENTINELA_LC_NOME), "{scope}: nome vazou");
@@ -2127,5 +2283,10 @@ mod lc_exclusao {
             assert!(!json.contains("lc_"), "{scope}: tabela lc_* listada");
             assert!(!json.contains("MATSENTINELA"), "{scope}: matrícula vazou");
         }
+        let global_prompt = crate::ai_cross_tab::build_global_system_prompt(&conn, &[]).unwrap();
+        assert!(!global_prompt.contains(SENTINELA_LC_NOME), "global: nome vazou");
+        assert!(!global_prompt.contains(SENTINELA_LC_COTA), "global: cota vazou");
+        assert!(!global_prompt.contains("lc_"), "global: tabela lc_* listada");
+        assert!(!global_prompt.contains("MATSENTINELA"), "global: matrícula vazou");
     }
 }

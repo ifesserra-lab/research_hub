@@ -71,6 +71,10 @@ describe('ProjectSelector', () => {
     expect(screen.getByRole('heading', { name: 'SRC' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Egressos' })).toBeDefined();
     expect(screen.getByRole('heading', { name: 'Egressos — Dados' })).toBeDefined();
+    expect(screen.getByRole('heading', { name: 'IA Global' })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('heading', { name: 'IA Global' }).closest('button'));
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'ai-global', title: 'IA Global', href: '/ia-global' }));
 
     fireEvent.click(screen.getByRole('heading', { name: 'Horizon' }).closest('button'));
     expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'horizon-v2', title: 'Horizon', href: '/horizon' }));

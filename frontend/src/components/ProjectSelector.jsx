@@ -35,6 +35,13 @@ export const DEFAULT_PROJECTS = [
       'Área restrita à organização GitHub ifesserra-lab (acesso exclusivo via GitHub Token)',
     href: '/egressos-dados',
   },
+  {
+    id: 'ai-global',
+    title: 'IA Global',
+    description:
+      'Assistente analítico multi-aba: tire dúvidas, cruze dados e gere gráficos unificados de todas as 5 bases',
+    href: '/ia-global',
+  },
 ];
 
 /**
